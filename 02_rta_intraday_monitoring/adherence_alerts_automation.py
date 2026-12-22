@@ -151,3 +151,28 @@ def summarize_calls_by_shift(live_df: pd.DataFrame, day_data: pd.DataFrame) -> p
         OT_Hours=("Voluntary_OT_Triggered", lambda x: round(x.sum() * 0.5, 1))
     )
     return summary
+def filter_report_by_shift(
+    roster_3s: pd.DataFrame,
+    live_df: pd.DataFrame,
+    shift_choice: str
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Filters both the employee roster and 30-min interval plan to a single shift or full 24-hr day."""
+    if shift_choice.startswith("All Shifts"):
+        return roster_3s.copy(), live_df.copy()
+
+    shift_key = shift_choice.split(" (")[0]  # e.g., "Shift 1: Morning"
+    filtered_roster = roster_3s[
+        (roster_3s["Assigned_Shift"] == shift_key) | (roster_3s["Shift_Status"].str.contains("Off|Holiday"))
+    ].copy()
+
+    def in_selected_shift(hhmm: str) -> bool:
+        hr = int(hhmm.split(":")[0]) + (int(hhmm.split(":")[1]) / 60.0)
+        if shift_key == "Shift 1: Morning":
+            return 6.0 <= hr < 14.5
+        elif shift_key == "Shift 2: Afternoon":
+            return 14.0 <= hr < 22.5
+        else:  # Shift 3: Night
+            return hr >= 22.0 or hr < 6.5
+
+    filtered_live = live_df[live_df["Interval_EST"].apply(in_selected_shift)].copy()
+    return filtered_roster, filtered_live
