@@ -277,6 +277,7 @@ else:
         final_ot = live_df["Voluntary_OT_Triggered"].sum() * 0.5
         saved_ot = (base_df["Voluntary_OT_Triggered"].sum() * 0.5 - final_ot) * 36.0
 
+        # 1. TOP: LIVE TELEMETRY KPIs & PROGRESSIVE GRAPH
         k1, k2, k3, k4, k5 = st.columns(5)
         k1.metric(f"Calls ({live_slot})", f"{int(active_row['Live_Call_Vol'])}", f"{int(rng_live.integers(0, 8))} waiting")
         k2.metric("Real-Time SLA", f"{live_sla}%", f"{live_sla - global_sla_goal:+.1f}% vs Goal")
@@ -284,14 +285,42 @@ else:
         k4.metric("OT Hours Needed", f"{final_ot:.1f} hrs", f"${final_ot * 36:,.0f} Cost", delta_color="inverse")
         k5.metric("OT Saved", f"${saved_ot:,.0f}")
 
-        # 3-Shift Live Roster & Per-Shift Call Summary
+        fig_live = go.Figure()
+        for col, name, color in [
+            ("Available_Voice_Staff", "Voice Staff", "#E74C3C"),
+            ("Reskill_Claims_to_Voice", "Reskilled Claims", "#F1C40F"),
+            ("Voluntary_OT_Triggered", "Voluntary OT", "#3498DB")
+        ]:
+            fig_live.add_trace(go.Bar(x=elapsed_df["Interval_EST"], y=elapsed_df[col], name=name, marker_color=color))
+        fig_live.add_trace(go.Scatter(x=elapsed_df["Interval_EST"], y=elapsed_df["ErlangC_Required"], name="Live Demand", line=dict(color="#2ECC71", width=3)))
+        fig_live.update_layout(barmode="stack", template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(15,23,42,0.6)", hovermode="x unified")
+        st.plotly_chart(fig_live, use_container_width=True)
+
+        # 2. MIDDLE: LIVE INTERVAL MITIGATION ACTION PLAN
+        st.subheader("📋 Interval-by-Interval Live Mitigation Action Plan")
+        on_tgt = int((live_df["Live_RTA_Action"] == "On Target (No Action)").sum())
+        tot_row = pd.DataFrame([{
+            "Interval_EST": f"TOTAL ({len(live_df)} Slots)",
+            "Feed_Status": "24-Hr Sum",
+            "Live_Call_Vol": int(live_df["Live_Call_Vol"].sum()),
+            "Available_Voice_Staff": int(live_df["Available_Voice_Staff"].sum()),
+            "ErlangC_Required": int(live_df["ErlangC_Required"].sum()),
+            "Reskill_Claims_to_Voice": int(live_df["Reskill_Claims_to_Voice"].sum()),
+            "Voluntary_OT_Triggered": int(live_df["Voluntary_OT_Triggered"].sum()),
+            "Post_Opt_Staff": int(live_df["Post_Opt_Staff"].sum()),
+            "Live_RTA_Action": f"{len(live_df) - on_tgt} Mitigated | {on_tgt} On Target"
+        }])
+        st.dataframe(pd.concat([live_df, tot_row], ignore_index=True), use_container_width=True, hide_index=True)
+
+        # 3. BOTTOM: 3-SHIFT ROSTER BREAKDOWN & HISTORICAL LOGS
+        st.divider()
+        st.subheader("👥 24/7 3-Shift Roster & Per-Shift Call Summary")
         est_hour = int(live_slot.split(":")[0]) + (int(live_slot.split(":")[1]) / 60.0)
         roster_3s = rta_mod.get_live_3shift_roster(df_skill, selected_date, est_hour, is_us_holiday, is_india_holiday)
         act_df = roster_3s[roster_3s["Shift_Status"].str.contains("Working Now")]
         oth_df = roster_3s[roster_3s["Shift_Status"].str.contains("Other Shift")]
         off_df = roster_3s[roster_3s["Shift_Status"].str.contains("Off|Holiday")]
 
-        st.divider()
         r1, r2, r3, r4 = st.columns(4)
         r1.metric("🟢 Working Now (Active Shift)", f"{max(0, len(act_df) - absences)} Agents", f"{len(act_df)} Sched - {absences} Absent")
         r2.metric("🟡 Other 2 Shifts Today", f"{len(oth_df)} Agents")
@@ -316,33 +345,7 @@ else:
             tab2.dataframe(oth_df, use_container_width=True, hide_index=True)
             tab3.dataframe(off_df, use_container_width=True, hide_index=True)
 
-        fig_live = go.Figure()
-        for col, name, color in [
-            ("Available_Voice_Staff", "Voice Staff", "#E74C3C"),
-            ("Reskill_Claims_to_Voice", "Reskilled Claims", "#F1C40F"),
-            ("Voluntary_OT_Triggered", "Voluntary OT", "#3498DB")
-        ]:
-            fig_live.add_trace(go.Bar(x=elapsed_df["Interval_EST"], y=elapsed_df[col], name=name, marker_color=color))
-        fig_live.add_trace(go.Scatter(x=elapsed_df["Interval_EST"], y=elapsed_df["ErlangC_Required"], name="Live Demand", line=dict(color="#2ECC71", width=3)))
-        fig_live.update_layout(barmode="stack", template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(15,23,42,0.6)", hovermode="x unified")
-        st.plotly_chart(fig_live, use_container_width=True)
-
         late_df = rta_mod.filter_adherence_alerts(df_log, late_cutoff, adherence_goal)
-
-        on_tgt = int((live_df["Live_RTA_Action"] == "On Target (No Action)").sum())
-        tot_row = pd.DataFrame([{
-            "Interval_EST": f"TOTAL ({len(live_df)} Slots)",
-            "Feed_Status": "24-Hr Sum",
-            "Live_Call_Vol": int(live_df["Live_Call_Vol"].sum()),
-            "Available_Voice_Staff": int(live_df["Available_Voice_Staff"].sum()),
-            "ErlangC_Required": int(live_df["ErlangC_Required"].sum()),
-            "Reskill_Claims_to_Voice": int(live_df["Reskill_Claims_to_Voice"].sum()),
-            "Voluntary_OT_Triggered": int(live_df["Voluntary_OT_Triggered"].sum()),
-            "Post_Opt_Staff": int(live_df["Post_Opt_Staff"].sum()),
-            "Live_RTA_Action": f"{len(live_df) - on_tgt} Mitigated | {on_tgt} On Target"
-        }])
-        st.dataframe(pd.concat([live_df, tot_row], ignore_index=True), use_container_width=True, hide_index=True)
-
         c_l, c_r = st.columns(2)
         c_l.dataframe(df_rta, use_container_width=True)
         c_r.dataframe(late_df, use_container_width=True)
