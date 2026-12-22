@@ -9,7 +9,6 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
-import ui_components as ui
 
 def load_module(module_name, file_path):
     spec = importlib.util.spec_from_file_location(module_name, file_path)
@@ -18,6 +17,7 @@ def load_module(module_name, file_path):
     spec.loader.exec_module(mod)
     return mod
 
+ui = load_module("ui_components", "scripts/ui_components.py")
 data_mod = load_module("generate_wfm_data", "data/generate_wfm_data.py")
 opt_mod = load_module("shift_optimizer", "01_scheduling_and_skilling/shift_optimizer.py")
 rta_mod = load_module("adherence_alerts", "02_rta_intraday_monitoring/adherence_alerts_automation.py")
