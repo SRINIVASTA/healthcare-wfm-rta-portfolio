@@ -1,153 +1,183 @@
 # scripts/build_pdf_report.py
+import io
 import os
 import sys
 import importlib.util
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import pandas as pd
-from fpdf import FPDF
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter, portrait
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import (
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
+# Load your standalone ReportLab letterhead_config.py
 _lh_path = os.path.join(os.path.dirname(__file__), "letterhead_config.py")
 _spec = importlib.util.spec_from_file_location("letterhead_config", _lh_path)
 _lh_mod = importlib.util.module_from_spec(_spec)
 sys.modules["letterhead_config"] = _lh_mod
 _spec.loader.exec_module(_lh_mod)
-LETTERHEAD = _lh_mod.LETTERHEAD
+
+get_letterhead_config = _lh_mod.get_letterhead_config
+Page1LetterheadBlock = _lh_mod.Page1LetterheadBlock
+draw_letterhead_footer = _lh_mod.draw_letterhead_footer
+clean_pdf_text = _lh_mod.clean_pdf_text
+REGULAR_FONT = _lh_mod.REGULAR_FONT
+BOLD_FONT = _lh_mod.BOLD_FONT
+
+EST_TZ = ZoneInfo("America/New_York")
+IST_TZ = ZoneInfo("Asia/Kolkata")
 
 
-def _clean(val) -> str:
-    """Strips emojis/non-latin-1 characters so standard PDF fonts render cleanly."""
-    return str(val).encode("latin-1", "ignore").decode("latin-1").strip()
+def _build_styled_table(df: pd.DataFrame, col_widths: list[float]) -> Table:
+    """Formats a pandas DataFrame into a clean navy-and-slate ReportLab Table."""
+    header_row = [clean_pdf_text(str(c).replace("_", " ").title()) for c in df.columns]
+    data_rows = [
+        [clean_pdf_text(val) for val in row]
+        for row in df.itertuples(index=False, name=None)
+    ]
+    table_data = [header_row] + data_rows
 
-
-class LetterheadPDF(FPDF):
-    def header(self):
-        r, g, b = LETTERHEAD["primary_rgb"]
-        ar, ag, ab = LETTERHEAD["accent_rgb"]
-
-        self.set_fill_color(r, g, b)
-        self.rect(0, 0, 210, 32, style="F")
-
-        text_x = 12
-        if os.path.exists(LETTERHEAD["logo_path"]):
-            self.image(LETTERHEAD["logo_path"], x=12, y=5, h=22)
-            text_x = 38
-
-        self.set_xy(text_x, 6)
-        self.set_font("Helvetica", "B", 15)
-        self.set_text_color(255, 255, 255)
-        self.cell(0, 7, _clean(LETTERHEAD["company_name"]), ln=True)
-
-        self.set_x(text_x)
-        self.set_font("Helvetica", "", 9)
-        self.set_text_color(203, 213, 225)
-        self.cell(0, 5, _clean(LETTERHEAD["tagline"]), ln=True)
-
-        self.set_x(text_x)
-        self.set_font("Helvetica", "", 8)
-        self.cell(0, 4, _clean(f"{LETTERHEAD['address_line_1']}  |  {LETTERHEAD['contact_line']}"), ln=True)
-
-        self.set_draw_color(ar, ag, ab)
-        self.set_line_width(0.8)
-        self.line(0, 32, 210, 32)
-        self.ln(10)
-
-    def footer(self):
-        self.set_y(-14)
-        self.set_draw_color(203, 213, 225)
-        self.set_line_width(0.3)
-        self.line(10, self.get_y(), 200, self.get_y())
-        self.set_font("Helvetica", "I", 8)
-        self.set_text_color(100, 116, 139)
-        self.cell(140, 8, _clean(LETTERHEAD["footer_notice"]), align="L")
-        self.cell(50, 8, f"Page {self.page_no()} of {{nb}}", align="R")
+    tbl = Table(table_data, colWidths=col_widths, repeatRows=1)
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1A2B4C")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), BOLD_FONT),
+                ("FONTSIZE", (0, 0), (-1, 0), 7.5),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
+                ("TOPPADDING", (0, 0), (-1, 0), 5),
+                ("FONTNAME", (0, 1), (-1, -1), REGULAR_FONT),
+                ("FONTSIZE", (0, 1), (-1, -1), 7.0),
+                ("TEXTCOLOR", (0, 1), (-1, -1), colors.HexColor("#1E293B")),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 1), (-1, -1), 3.5),
+                ("BOTTOMPADDING", (0, 1), (-1, -1), 3.5),
+            ]
+        )
+    )
+    return tbl
 
 
 def generate_letterhead_pdf(
     selected_date: str,
     handover_text: str,
     roster_3s: pd.DataFrame,
-    live_df: pd.DataFrame
+    live_df: pd.DataFrame,
 ) -> bytes:
-    pdf = LetterheadPDF(orientation="P", unit="mm", format="A4")
-    pdf.alias_nb_pages()
-    pdf.set_auto_page_break(auto=True, margin=18)
-    pdf.add_page()
+    """
+    Generates a multi-page Letter-sized PDF report stamped with your st.secrets
+    letterhead, footer, and optional watermark.
+    """
+    cfg = get_letterhead_config()
+    watermark_txt = cfg.get("header_company", "")
 
-    now_est = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %I:%M %p EST")
-    now_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%I:%M %p IST")
+    now_est_str = datetime.now(EST_TZ).strftime("%d-%b-%Y %I:%M %p EST")
+    now_ist_str = datetime.now(IST_TZ).strftime("%d-%b-%Y %I:%M %p IST")
 
-    pdf.set_font("Helvetica", "B", 13)
-    pdf.set_text_color(15, 23, 42)
-    pdf.cell(0, 8, f"24/7 WFM & RTA Shift Handover Report - Date: {selected_date}", ln=True)
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=portrait(letter),
+        leftMargin=36,
+        rightMargin=36,
+        topMargin=24,
+        bottomMargin=42,
+    )
 
-    pdf.set_font("Helvetica", "", 8.5)
-    pdf.set_text_color(71, 85, 105)
-    pdf.cell(0, 5, f"Generated: {now_est} ({now_ist})", ln=True)
-    pdf.ln(3)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "ReportTitle",
+        parent=styles["Heading1"],
+        fontName=BOLD_FONT,
+        fontSize=12.5,
+        textColor=colors.HexColor("#1A2B4C"),
+        spaceBefore=6,
+        spaceAfter=2,
+    )
+    subtitle_style = ParagraphStyle(
+        "ReportSubtitle",
+        parent=styles["Normal"],
+        fontName=REGULAR_FONT,
+        fontSize=8.0,
+        textColor=colors.HexColor("#475569"),
+        spaceAfter=10,
+    )
+    section_style = ParagraphStyle(
+        "SectionBanner",
+        parent=styles["Heading2"],
+        fontName=BOLD_FONT,
+        fontSize=9.5,
+        textColor=colors.HexColor("#1A2B4C"),
+        backColor=colors.HexColor("#F1F5F9"),
+        borderPadding=(4, 6, 4, 6),
+        spaceBefore=8,
+        spaceAfter=6,
+    )
+    brief_style = ParagraphStyle(
+        "BriefText",
+        parent=styles["Normal"],
+        fontName=REGULAR_FONT,
+        fontSize=8.2,
+        leading=12,
+        textColor=colors.HexColor("#1E293B"),
+        spaceAfter=8,
+    )
 
-    # Section 1: Executive Handover Summary
-    pdf.set_fill_color(241, 245, 249)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.set_text_color(15, 23, 42)
-    pdf.cell(0, 7, "  1. EXECUTIVE SHIFT HANDOVER SUMMARY", ln=True, fill=True)
-    pdf.ln(2)
+    story = []
 
-    pdf.set_font("Courier", "", 8.5)
-    pdf.set_text_color(30, 41, 59)
-    pdf.multi_cell(0, 4.5, _clean(handover_text))
-    pdf.ln(4)
+    # Page 1 Top Letterhead Block (from st.secrets)
+    story.append(Page1LetterheadBlock(cfg=cfg, generated_at_ist=now_ist_str, width=540, height=68))
+    story.append(Spacer(1, 6))
 
-    # Section 2: 24/7 3-Shift Roster & Status
-    pdf.set_fill_color(241, 245, 249)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.set_text_color(15, 23, 42)
-    pdf.cell(0, 7, "  2. 24/7 3-SHIFT EMPLOYEE ROSTER & STATUS", ln=True, fill=True)
-    pdf.ln(2)
+    # Report Title & Dual-Timezone Timestamp
+    story.append(Paragraph(clean_pdf_text(f"24/7 WFM & RTA Shift Handover Report — Operating Date: {selected_date}"), title_style))
+    story.append(Paragraph(clean_pdf_text(f"US Operations Clock: {now_est_str}  |  India WFM Desk Clock: {now_ist_str}"), subtitle_style))
 
-    roster_cols = ["agent_id", "agent_name", "Assigned_Shift", "Shift_Status", "primary_skill"]
-    avail_r = [c for c in roster_cols if c in roster_3s.columns]
-    widths_r = [24, 28, 45, 53, 40][:len(avail_r)]
+    # Section 1: Executive Handover Brief
+    story.append(Paragraph("1. EXECUTIVE SHIFT HANDOVER SUMMARY", section_style))
+    formatted_brief = "<br/>".join(clean_pdf_text(line) for line in handover_text.splitlines() if line.strip())
+    story.append(Paragraph(formatted_brief, brief_style))
 
-    pdf.set_font("Helvetica", "B", 8)
-    pdf.set_fill_color(30, 41, 59)
-    pdf.set_text_color(255, 255, 255)
-    for col, w in zip(avail_r, widths_r):
-        pdf.cell(w, 6, _clean(col.replace("_", " ").title()), border=1, fill=True)
-    pdf.ln()
-
-    pdf.set_font("Helvetica", "", 7.5)
-    pdf.set_text_color(15, 23, 42)
-    for _, row in roster_3s.iterrows():
-        for col, w in zip(avail_r, widths_r):
-            pdf.cell(w, 5.5, _clean(row[col])[:28], border=1)
-        pdf.ln()
-    pdf.ln(4)
+    # Section 2: 24/7 3-Shift Employee Roster & Status
+    story.append(Paragraph("2. 24/7 3-SHIFT EMPLOYEE ROSTER & ACTIVE STATUS", section_style))
+    r_cols = [c for c in ["agent_id", "agent_name", "Assigned_Shift", "Shift_Status", "primary_skill"] if c in roster_3s.columns]
+    r_widths = [65, 80, 125, 145, 125][:len(r_cols)]
+    story.append(_build_styled_table(roster_3s[r_cols], r_widths))
+    story.append(Spacer(1, 8))
 
     # Section 3: Interval-by-Interval Live Mitigation Action Plan
-    pdf.set_fill_color(241, 245, 249)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.set_text_color(15, 23, 42)
-    pdf.cell(0, 7, "  3. INTERVAL-BY-INTERVAL LIVE RTA MITIGATION PLAN", ln=True, fill=True)
-    pdf.ln(2)
+    story.append(Paragraph("3. INTERVAL-BY-INTERVAL LIVE RTA MITIGATION ACTION PLAN", section_style))
+    i_cols = [
+        c for c in [
+            "Interval_EST",
+            "Live_Call_Vol",
+            "Available_Voice_Staff",
+            "ErlangC_Required",
+            "Reskill_Claims_to_Voice",
+            "Voluntary_OT_Triggered",
+            "Live_RTA_Action",
+        ]
+        if c in live_df.columns
+    ]
+    i_widths = [55, 50, 60, 55, 60, 55, 205][:len(i_cols)]
+    story.append(_build_styled_table(live_df[i_cols], i_widths))
 
-    int_cols = ["Interval_EST", "Live_Call_Vol", "Available_Voice_Staff", "ErlangC_Required", "Reskill_Claims_to_Voice", "Voluntary_OT_Triggered", "Live_RTA_Action"]
-    avail_i = [c for c in int_cols if c in live_df.columns]
-    widths_i = [22, 20, 22, 22, 22, 20, 62][:len(avail_i)]
-    headers_i = ["Time EST", "Calls", "Base Staff", "Required", "Reskilled", "OT Hrs", "RTA Action"]
+    def _on_page(canvas, doc_obj):
+        draw_letterhead_footer(canvas, doc_obj, cfg=cfg, watermark_text=watermark_txt)
 
-    pdf.set_font("Helvetica", "B", 7.5)
-    pdf.set_fill_color(30, 41, 59)
-    pdf.set_text_color(255, 255, 255)
-    for h_txt, w in zip(headers_i[:len(avail_i)], widths_i):
-        pdf.cell(w, 6, h_txt, border=1, fill=True, align="C" if w < 30 else "L")
-    pdf.ln()
-
-    pdf.set_font("Helvetica", "", 7)
-    pdf.set_text_color(15, 23, 42)
-    for _, row in live_df.iterrows():
-        for col, w in zip(avail_i, widths_i):
-            pdf.cell(w, 5, _clean(row[col])[:36], border=1, align="C" if w < 30 else "L")
-        pdf.ln()
-
-    return bytes(pdf.output())
+    doc.build(story, onFirstPage=_on_page, onLaterPages=_on_page)
+    pdf_bytes = buffer.getvalue()
+    buffer.close()
+    return pdf_bytes
