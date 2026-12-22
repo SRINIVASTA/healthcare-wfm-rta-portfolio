@@ -183,6 +183,10 @@ else:
         r3.metric("⚪ Weekly Off / Holiday", f"{len(off_df)} Agents")
         r4.metric("🏢 Total 3-Shift Pool", f"{len(roster_3s)} Employees")
 
+     # 👇 PASTE THIS LINE RIGHT HERE:
+        st.dataframe(rta_mod.summarize_calls_by_shift(live_df, day_data), use_container_width=True, hide_index=True)
+
+
         with st.expander("📋 View Who Is Working in Each Shift & Who Is Off", expanded=False):
             tab1, tab2, tab3 = st.tabs([f"🟢 Active ({len(act_df)})", f"🟡 Other 2 Shifts ({len(oth_df)})", f"⚪ Off/Holiday ({len(off_df)})"])
             tab1.dataframe(act_df, use_container_width=True, hide_index=True)
