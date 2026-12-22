@@ -205,8 +205,48 @@ else:
         late_df = rta_mod.filter_adherence_alerts(df_log, late_cutoff, adherence_goal)
         handover_text = f"24/7 3-SHIFT HANDOVER ({selected_date} @ {live_slot} EST)\nWorking Now: {max(0, len(act_df) - absences)} | Other 2 Shifts: {len(oth_df)} | Off/Holiday: {len(off_df)}\nLive SLA: {live_sla}% | Surge: {spike_pct:+d}% | OT Needed: {final_ot:.1f} hrs (${final_ot * 36:,.0f})"
 
-        with st.expander("📄 Shift Handover Report (PDF Letterhead & Email)", expanded=False):
+        with st.expander("📄 Shift Handover Report (Select Date & Shift 1 / 2 / 3 for PDF & Email)", expanded=False):
+            sc1, sc2 = st.columns(2)
+            report_date = sc1.selectbox(
+                "📅 Select Report Date",
+                sorted(df_int["date"].unique()),
+                index=sorted(df_int["date"].unique()).index(selected_date)
+            )
+            shift_choice = sc2.selectbox(
+                "🕒 Select Shift for Report",
+                [
+                    "All Shifts (Full 24-Hour Day)",
+                    "Shift 1: Morning (06:00-14:30 EST | 16:30-01:00 IST)",
+                    "Shift 2: Afternoon (14:00-22:30 EST | 00:30-09:00 IST)",
+                    "Shift 3: Night (22:00-06:30 EST | 08:30-17:00 IST)"
+                ]
+            )
+
+            # Build report data for the chosen date & shift
+            rep_day_data = df_int[df_int["date"] == report_date].copy()
+            if is_us_holiday:
+                rep_day_data[["forecast_call_volume", "actual_call_volume"]] = (
+                    (rep_day_data[["forecast_call_volume", "actual_call_volume"]] * 0.30).round().astype(int).clip(lower=1)
+                )
+            rep_live_df = rta_mod.optimize_live_rta_response(
+                rep_day_data, spike_pct, absences - (3 if defer_coaching else 0), bo_pool, global_sla_goal / 100.0
+            )
+            rep_roster = rta_mod.get_live_3shift_roster(df_skill, report_date, est_hour, is_us_holiday, is_india_holiday)
+            filt_roster, filt_live = rta_mod.filter_report_by_shift(rep_roster, rep_live_df, shift_choice)
+
+            shift_tag = shift_choice.split(":")[0].replace(" ", "_") if not shift_choice.startswith("All") else "24Hr_All_Shifts"
+            shift_calls = int(filt_live["Live_Call_Vol"].sum())
+            shift_ot = filt_live["Voluntary_OT_Triggered"].sum() * 0.5
+            shift_working = len(filt_roster[~filt_roster["Shift_Status"].str.contains("Off|Holiday")])
+
+            handover_text = (
+                f"24/7 WFM & RTA SHIFT HANDOVER ({report_date} | {shift_choice})\n"
+                f"Scheduled Active Staff in Scope: {shift_working} Agents | Unplanned Absences: {absences}\n"
+                f"Shift Call Volume: {shift_calls:,} calls | Surge Setting: {spike_pct:+d}% | Live SLA: {live_sla}%\n"
+                f"Shift OT Required: {shift_ot:.1f} hrs (${shift_ot * 36:,.0f} Est. Cost)"
+            )
             st.code(handover_text, language="text")
+
             recipient_input = st.text_input(
                 "📧 Stakeholder Recipient Email(s) (comma-separated, leave blank for st.secrets default)",
                 placeholder="ops-lead@company.com, wfm-desk@company.com"
@@ -215,27 +255,30 @@ else:
             b1.download_button(
                 "⬇️ Download .txt",
                 handover_text.encode("utf-8"),
-                f"Handover_{selected_date}.txt",
+                f"Handover_{report_date}_{shift_tag}.txt",
                 "text/plain"
             )
             if pdf_mod:
-                pdf_bytes = pdf_mod.generate_letterhead_pdf(selected_date, handover_text, roster_3s, live_df)
+                pdf_bytes = pdf_mod.generate_letterhead_pdf(f"{report_date} ({shift_choice.split(' (')[0]})", handover_text, filt_roster, filt_live)
                 b2.download_button(
                     "📥 Download Letterhead PDF",
                     pdf_bytes,
-                    f"WFM_Report_{selected_date}.pdf",
+                    f"WFM_Report_{report_date}_{shift_tag}.pdf",
                     "application/pdf"
                 )
             if email_mod and b3.button("📧 Email PDF Report"):
-                pdf_bytes = pdf_mod.generate_letterhead_pdf(selected_date, handover_text, roster_3s, live_df)
+                pdf_bytes = pdf_mod.generate_letterhead_pdf(f"{report_date} ({shift_choice.split(' (')[0]})", handover_text, filt_roster, filt_live)
                 ok, status_msg = email_mod.send_handover_email(
-                    selected_date, handover_text, pdf_bytes, recipient_email=recipient_input
+                    f"{report_date} - {shift_choice.split(' (')[0]}",
+                    handover_text,
+                    pdf_bytes,
+                    recipient_email=recipient_input,
+                    filename=f"WFM_Report_{report_date}_{shift_tag}.pdf"
                 )
                 if ok:
                     st.success(f"✅ {status_msg}")
                 else:
                     st.error(f"❌ {status_msg}")
-
         st.dataframe(live_df, use_container_width=True)
         c_l, c_r = st.columns(2)
         c_l.dataframe(df_rta, use_container_width=True)
