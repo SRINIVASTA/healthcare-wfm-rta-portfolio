@@ -1,3 +1,4 @@
+import os
 import sys
 import math
 import importlib.util
@@ -22,370 +23,195 @@ opt_mod = load_module("shift_optimizer", "01_scheduling_and_skilling/shift_optim
 rta_mod = load_module("adherence_alerts", "02_rta_intraday_monitoring/adherence_alerts_automation.py")
 cfg_mod = load_module("config_validation", "04_medicaid_routing_configs/config_validation_check.py")
 
-st.set_page_config(
-    page_title="Gainwell WFM & RTA Command Center",
-    page_icon="🏥",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+pdf_mod = load_module("build_pdf_report", "scripts/build_pdf_report.py") if os.path.exists("scripts/build_pdf_report.py") else None
+email_mod = load_module("send_email_report", "scripts/send_email_report.py") if os.path.exists("scripts/send_email_report.py") else None
+
+st.set_page_config(page_title="WFM & RTA Command Center (24/7)", page_icon="🏥", layout="wide")
 ui.inject_wfm_dark_css()
 
 @st.cache_data
-def get_datasets(seed, current_date_str):
+def get_datasets(seed, date_tag):
     return data_mod.build_wfm_datasets(seed=seed, save_to_disk=False)
 
-# ==============================================================================
-# SIDEBAR: OFFLINE VS. LIVE MODE SWITCHER & GLOBAL CONTROLS
-# ==============================================================================
 with st.sidebar:
     st.header("🏥 WFM Control Desk")
-    op_mode = st.radio(
-        "Select Operational Mode",
-        ["🔴 Live Intraday RTA Desk", "📅 Offline WFM Planning"],
-        help="Switch between Real-Time Queue Mitigation (Live Progressive Feed) and Pre-Shift Roster Optimization (Offline)"
-    )
+    op_mode = st.radio("Operational Mode", ["🔴 Live Intraday RTA Desk", "📅 Offline WFM Planning"])
     st.divider()
-
-    st.subheader("🎛️ Global SLA & Thresholds")
     global_sla_goal = st.slider("Service Level Goal (%)", 70, 95, 80)
     adherence_goal = st.slider("Schedule Adherence Goal (%)", 85, 98, 92)
-    late_cutoff = st.number_input("Late Login Cutoff (Mins)", min_value=1, max_value=15, value=5)
-
+    late_cutoff = st.number_input("Late Login Cutoff (Mins)", 1, 15, 5)
     st.divider()
-    st.subheader("📂 Data Source")
-    uploaded_csv = st.file_uploader("Upload Custom Interval CSV (Optional)", type=["csv"])
-    sim_seed = st.number_input("Synthetic Dataset Seed", min_value=1, max_value=999, value=42)
-    if st.button("Regenerate Synthetic Data", use_container_width=True):
+    is_us_holiday = st.toggle("🇺🇸 US Federal Holiday (-70% Vol)", False)
+    is_india_holiday = st.toggle("🇮🇳 Indian Holiday (+15% Leave)", False)
+    st.divider()
+    uploaded_csv = st.file_uploader("Upload Custom Interval CSV", type=["csv"])
+    sim_seed = st.number_input("Synthetic Seed", 1, 999, 42)
+    if st.button("Regenerate Data", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
 
-    st.divider()
-    st.caption("10s Live Telemetry Stream | 100% Synthetic Data")
-
 st.title("🏥 Healthcare WFM & Real-Time Analyst (RTA) Command Center")
-
-# ==============================================================================
-# MODE 1: OFFLINE WFM PLANNING (PRE-SHIFT ROSTER, VARIANCE & CONFIGS)
-# ==============================================================================
 if op_mode == "📅 Offline WFM Planning":
     now_est = datetime.now(ZoneInfo("America/New_York"))
     now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
-    st.info(
-        f"🕒 **Shift Clock:** US Operations (EST): **{now_est.strftime('%a, %b %d, %Y | %I:%M %p EST')}**  "
-        f"•  India WFM Desk (IST): **{now_ist.strftime('%I:%M %p IST')}**  "
-        f"•  Active Mode: **{op_mode}**"
-    )
+    st.info(f"🕒 **US (EST):** {now_est.strftime('%a, %b %d, %Y | %I:%M %p')} • **India (IST):** {now_ist.strftime('%I:%M %p')} • **Mode:** {op_mode}")
 
     df_int, df_log, df_skill, df_rta, df_route, df_hours = get_datasets(sim_seed, now_est.strftime("%Y-%m-%d"))
     if uploaded_csv is not None:
         df_int = pd.read_csv(uploaded_csv)
 
-    t_opt, t_var, t_cfg = st.tabs([
-        "📅 MILP Shift & Lunch Optimizer",
-        "📊 Forecast vs. Actual & MAPE",
-        "⚙️ Medicaid Routing Config Audit"
-    ])
+    t_opt, t_var, t_cfg = st.tabs(["📅 24/7 3-Shift MILP Optimizer", "📊 Forecast vs. Actual", "⚙️ Routing Audit"])
 
     with t_opt:
-        st.subheader("1A. Single-Interval Erlang C Staffing Calculator")
         c1, c2, c3, c4 = st.columns(4)
-        vol_30m = c1.number_input("30-Min Call Volume", min_value=10, max_value=2000, value=180, step=10)
-        aht_sec = c2.number_input("Average Handle Time (sec)", min_value=60, max_value=1800, value=410, step=10)
-        sla_target = c3.slider("Interval SLA Target (% in 20s)", 60, 95, global_sla_goal) / 100.0
-        shrinkage = c4.slider("Total Planned Shrinkage (%)", 10, 45, 28) / 100.0
+        vol_30m = c1.number_input("30-Min Call Volume", 10, 2000, 180, step=10)
+        aht_sec = c2.number_input("AHT (sec)", 60, 1800, 410, step=10)
+        sla_target = c3.slider("Interval SLA Target (%)", 60, 95, global_sla_goal) / 100.0
+        shrinkage = c4.slider("Planned Shrinkage (%)", 10, 45, 28) / 100.0
 
-        traffic_intensity = (vol_30m * aht_sec) / 1800.0
         agents = opt_mod.erlang_c_required(vol_30m, aht_sec, sla_target)
-        req_scheduled = math.ceil(agents / (1.0 - shrinkage))
-
         m1, m2, m3 = st.columns(3)
-        m1.metric("Traffic Intensity (Erlangs)", f"{traffic_intensity:.2f}")
-        m2.metric("Base In-Seat Agents Needed", f"{agents} Agents")
-        m3.metric("Total Rostered Headcount (Incl. Shrinkage)", f"{req_scheduled} Agents")
+        m1.metric("Traffic Intensity", f"{(vol_30m * aht_sec) / 1800.0:.2f} Erlangs")
+        m2.metric("In-Seat Agents", f"{agents} Agents")
+        m3.metric("Rostered Headcount", f"{math.ceil(agents / (1.0 - shrinkage))} Agents")
 
         st.divider()
-        st.subheader("1B. Pre-Shift MILP Roster & Staggered Lunch Optimizer")
-        st.caption("Solves for minimum headcount across 5 US EST shifts with staggered 30-min lunches to cover every interval.")
-
         all_dates_off = sorted(df_int["date"].unique())
-        opt_day = st.selectbox("Select Date to Build Shift Roster", all_dates_off, index=len(all_dates_off) - 1)
+        opt_day = st.selectbox("Select Date for 24/7 3-Shift Roster", all_dates_off, index=len(all_dates_off) - 1)
         roster_plan, cov_df = opt_mod.optimize_intraday_shifts(
-            df_int[df_int["date"] == opt_day],
-            sla_target=global_sla_goal / 100.0,
-            shrinkage=shrinkage
+            df_int[df_int["date"] == opt_day], sla_target=global_sla_goal / 100.0,
+            shrinkage=shrinkage, is_us_holiday=is_us_holiday, is_india_holiday=is_india_holiday
         )
 
-        col_l, col_r = st.columns([1, 2])
+        col_l, col_r = st.columns([1.2, 1.8])
         with col_l:
-            st.dataframe(roster_plan, use_container_width=True)
-            st.metric("Minimum Total Roster Needed", f"{roster_plan['Optimal_Agents_Assigned'].sum()} Agents")
-            st.download_button(
-                "⬇️ Download Shift Schedule (CSV)",
-                data=roster_plan.to_csv(index=False).encode("utf-8"),
-                file_name=f"offline_shift_roster_{opt_day}.csv",
-                mime="text/csv"
-            )
+            st.dataframe(roster_plan, use_container_width=True, hide_index=True)
+            mc1, mc2 = st.columns(2)
+            mc1.metric("Active (3 Shifts)", f"{roster_plan.iloc[:3]['Working_Agents'].sum()} Agents")
+            mc2.metric("Total Roster (+WO)", f"{roster_plan['Working_Agents'].sum()} Agents")
+            st.download_button("⬇️ Download 3-Shift CSV", roster_plan.to_csv(index=False).encode("utf-8"), f"roster_{opt_day}.csv", "text/csv")
         with col_r:
             fig_opt = go.Figure()
-            fig_opt.add_trace(go.Bar(x=cov_df["Interval_EST"], y=cov_df["Required_Agents"], name="Required Agents", marker_color="#95A5A6"))
-            fig_opt.add_trace(go.Scatter(x=cov_df["Interval_EST"], y=cov_df["Optimized_Staff_Supply"], name="Optimized Shift Supply", line=dict(color="#2ECC71", width=3)))
-            fig_opt.update_layout(
-                template="plotly_dark",
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="rgba(15,23,42,0.6)",
-                title="Optimized Shift Supply vs. Erlang C Demand",
-                xaxis_title="Interval (EST)",
-                yaxis_title="Headcount",
-                hovermode="x unified",
-                height=340
-            )
+            fig_opt.add_trace(go.Bar(x=cov_df["Interval_EST"], y=cov_df["Required_Agents"], name="Required", marker_color="#95A5A6"))
+            fig_opt.add_trace(go.Scatter(x=cov_df["Interval_EST"], y=cov_df["Optimized_Staff_Supply"], name="3-Shift Supply", line=dict(color="#2ECC71", width=3)))
+            fig_opt.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(15,23,42,0.6)", height=340)
             st.plotly_chart(fig_opt, use_container_width=True)
 
-        st.divider()
-        st.subheader("1C. Agent Cross-Skilling Matrix")
-        skill_filter = st.selectbox("Filter by Primary Skill", ["All"] + list(df_skill["primary_skill"].unique()))
-        filtered_skill = df_skill if skill_filter == "All" else df_skill[df_skill["primary_skill"] == skill_filter]
-        st.dataframe(filtered_skill, use_container_width=True)
+        st.dataframe(df_skill, use_container_width=True)
 
     with t_var:
-        st.subheader("Daily Forecast vs. Actual Call & Claim Variance")
-        daily_summary = df_int.groupby(["date", "day_of_week"], as_index=False).agg({
-            "forecast_call_volume": "sum", "actual_call_volume": "sum",
-            "forecast_claim_volume": "sum", "actual_claim_volume": "sum",
-            "service_level_pct": "mean"
-        })
-        daily_summary["Call_Variance_%"] = ((daily_summary["actual_call_volume"] - daily_summary["forecast_call_volume"]) / daily_summary["forecast_call_volume"] * 100).round(1)
+        daily_summary = df_int.groupby(["date", "day_of_week"], as_index=False).agg(
+            {"forecast_call_volume": "sum", "actual_call_volume": "sum", "service_level_pct": "mean"}
+        )
         daily_summary["APE_%"] = ((daily_summary["actual_call_volume"] - daily_summary["forecast_call_volume"]).abs() / daily_summary["actual_call_volume"] * 100).round(1)
-        daily_summary["service_level_pct"] = daily_summary["service_level_pct"].round(1)
-
-        st.metric("Overall Monthly Forecast MAPE", f"{daily_summary['APE_%'].mean():.2f}%", "Target: < 8.0%")
-        fig_var = px.line(daily_summary, x="date", y=["forecast_call_volume", "actual_call_volume"], markers=True, title="Daily Forecast vs. Actual Inbound Calls")
-        fig_var.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(15,23,42,0.6)")
-        st.plotly_chart(fig_var, use_container_width=True)
-        st.dataframe(daily_summary, use_container_width=True)
+        st.metric("Overall Monthly MAPE", f"{daily_summary['APE_%'].mean():.2f}%", "Target: < 8.0%")
+        st.plotly_chart(px.line(daily_summary, x="date", y=["forecast_call_volume", "actual_call_volume"], markers=True, template="plotly_dark"), use_container_width=True)
 
     with t_cfg:
-        st.subheader("Medicaid Skill Routing & Operating Hours Reference Tables")
         st.dataframe(df_route, use_container_width=True)
         st.dataframe(df_hours, use_container_width=True)
         errors = cfg_mod.validate_medicaid_dataframes(df_route, df_hours)
-        if errors:
-            st.error(f"❌ Config Audit Failed: {errors}")
-        else:
-            st.success("✅ Live Audit via `config_validation_check.py`: 0 duplicate codes | 0 unmapped queues | All SLA targets valid.")
-# ==============================================================================
-# MODE 2: LIVE INTRADAY RTA DESK (10-SECOND PROGRESSIVE LIVE TELEMETRY)
-# ==============================================================================
+        st.error(f"❌ Audit Failed: {errors}") if errors else st.success("✅ Config Audit Passed: 0 errors.")
 else:
     @st.fragment(run_every=10)
     def render_live_rta_desk():
         now_est = datetime.now(ZoneInfo("America/New_York"))
         now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
         live_tick = int(now_est.timestamp()) // 10
+        st.info(f"🟢 **LIVE 24/7:** US (EST): **{now_est.strftime('%I:%M:%S %p')}** • India (IST): **{now_ist.strftime('%I:%M:%S %p')}**")
 
-        st.info(
-            f"🟢 **LIVE TELEMETRY STREAM (Ticks every 10s):** US Operations (EST): **{now_est.strftime('%a, %b %d, %Y | %I:%M:%S %p EST')}**  "
-            f"•  India WFM Desk (IST): **{now_ist.strftime('%I:%M:%S %p IST')}**"
-        )
-
-        df_int, df_log, df_skill, df_rta, df_route, df_hours = get_datasets(sim_seed, now_est.strftime("%Y-%m-%d"))
+        df_int, df_log, df_skill, df_rta, _, _ = get_datasets(sim_seed, now_est.strftime("%Y-%m-%d"))
         if uploaded_csv is not None:
             df_int = pd.read_csv(uploaded_csv)
 
-        st.subheader(f"⚡ Live Intraday RTA Command Desk — Today ({now_est.strftime('%Y-%m-%d')})")
-
         all_dates = sorted(df_int["date"].unique())
         interval_options = df_int["interval_est"].unique().tolist()
+        elapsed_slots = [t for t in interval_options if t <= now_est.strftime("%H:%M")]
+        default_slot = elapsed_slots[-1] if elapsed_slots else interval_options[0]
 
-        # Automatically snap slider to the real-world US EST 30-min interval
-        current_hhmm = now_est.strftime("%H:%M")
-        elapsed_slots = [t for t in interval_options if t <= current_hhmm]
-        default_live_slot = elapsed_slots[-1] if elapsed_slots else interval_options[0]
-
-        col_d1, col_d2 = st.columns([1, 2])
-        selected_date = col_d1.selectbox(
-            "Active Live Operating Date (Auto-Rolls Daily)",
-            all_dates,
-            index=len(all_dates) - 1
-        )
-        live_cutoff_interval = col_d2.select_slider(
-            "🕒 Live Queue Progress Marker (Auto-Synced to US EST Clock)",
-            options=interval_options,
-            value=default_live_slot,
-            help="Automatically advances across the shift every 30 minutes."
-        )
+        c_d1, c_d2 = st.columns([1, 2])
+        selected_date = c_d1.selectbox("Operating Date", all_dates, index=len(all_dates) - 1)
+        live_slot = c_d2.select_slider("🕒 Live Progress Marker (EST)", options=interval_options, value=default_slot)
 
         day_data = df_int[df_int["date"] == selected_date].copy()
-        day_data["Feed_Status"] = day_data["interval_est"].apply(
-            lambda t: "🟢 LIVE TICKING" if t == live_cutoff_interval else ("✅ COMPLETED" if t < live_cutoff_interval else "⚪ UPCOMING")
-        )
+        if is_us_holiday:
+            day_data[["forecast_call_volume", "actual_call_volume"]] = (day_data[["forecast_call_volume", "actual_call_volume"]] * 0.30).round().astype(int).clip(lower=1)
 
-        # Monotonic cumulative call arrivals inside the active 30-minute US EST interval
+        day_data["Feed_Status"] = day_data["interval_est"].apply(lambda t: "🟢 LIVE" if t == live_slot else ("✅ DONE" if t < live_slot else "⚪ UPCOMING"))
         rng_live = np.random.default_rng(live_tick)
-        sec_into_interval = ((now_est.minute % 30) * 60) + now_est.second
-        progress_ratio = min(1.0, max(0.05, sec_into_interval / 1800.0))
+        progress_ratio = min(1.0, max(0.05, (((now_est.minute % 30) * 60) + now_est.second) / 1800.0))
+        mask = day_data["interval_est"] == live_slot
+        day_data.loc[mask, "actual_call_volume"] = (day_data.loc[mask, "actual_call_volume"] * progress_ratio).round().astype(int).clip(lower=1)
 
-        active_mask = day_data["interval_est"] == live_cutoff_interval
-        full_30m_target = day_data.loc[active_mask, "actual_call_volume"]
-        day_data.loc[active_mask, "actual_call_volume"] = (
-            (full_30m_target * progress_ratio).round().astype(int).clip(lower=1)
-        )
+        s1, s2, s3, s4 = st.columns(4)
+        spike_pct = s1.slider("🚨 Live Call Surge (%)", -10, 50, 15, step=5)
+        absences = s2.slider("🤒 Unplanned Absences", 0, 15, 3)
+        bo_pool = s3.slider("🔄 Cross-Trained Claims", 0, 20, 12)
+        defer_coaching = s4.toggle("⏸️ Defer Coaching (+3 FTEs)", True)
 
-        s1, s2, s3, s4 = st.columns([2, 2, 2, 2])
-        live_spike_pct = s1.slider("🚨 Inject Live Call Surge (%)", -10, 50, 15, step=5)
-        live_absences = s2.slider("🤒 Unplanned Agent Absences", 0, 15, 3)
-        bo_pool_avail = s3.slider("🔄 Cross-Trained Claims Pool", 0, 20, 12)
-        with s4:
-            st.write("")
-            defer_coaching = st.toggle(
-                "⏸️ Defer Coaching & Huddles (+3 Agents)",
-                value=True,
-                help="Pulls 3 agents out of offline training/huddles back onto Voice phones at $0 extra cost before triggering paid Overtime."
-            )
+        base_df = rta_mod.optimize_live_rta_response(day_data, spike_pct, absences, bo_pool, global_sla_goal / 100.0)
+        live_df = rta_mod.optimize_live_rta_response(day_data, spike_pct, absences - (3 if defer_coaching else 0), bo_pool, global_sla_goal / 100.0)
+        live_df.insert(1, "Feed_Status", day_data["Feed_Status"].values)
 
-        baseline_opt_df = rta_mod.optimize_live_rta_response(
-            day_data,
-            spike_pct=live_spike_pct,
-            absent_agents=live_absences,
-            cross_trained_pool=bo_pool_avail,
-            sla_target=global_sla_goal / 100.0
-        )
-
-        effective_absences = live_absences - (3 if defer_coaching else 0)
-        live_opt_df = rta_mod.optimize_live_rta_response(
-            day_data,
-            spike_pct=live_spike_pct,
-            absent_agents=effective_absences,
-            cross_trained_pool=bo_pool_avail,
-            sla_target=global_sla_goal / 100.0
-        )
-        live_opt_df.insert(1, "Feed_Status", day_data["Feed_Status"].values)
-
-        # Slice live actuals ONLY up to LIVE NOW so the graph grows left-to-right in real time!
-        elapsed_df = live_opt_df[live_opt_df["Interval_EST"] <= live_cutoff_interval].copy()
-
-        active_row = live_opt_df[live_opt_df["Interval_EST"] == live_cutoff_interval].iloc[0]
-        calls_waiting = int(rng_live.integers(1, 9)) if live_spike_pct >= 10 else int(rng_live.integers(0, 4))
-        live_sla_now = round(min(98.5, max(61.0, 83.5 - (live_spike_pct * 0.45) + float(rng_live.uniform(-2.2, 2.2)))), 1)
-
-        base_ot_hours = baseline_opt_df["Voluntary_OT_Triggered"].sum() * 0.5
-        final_ot_hours = live_opt_df["Voluntary_OT_Triggered"].sum() * 0.5
-        ot_cost_saved = (base_ot_hours - final_ot_hours) * 36.0
-        final_ot_cost = final_ot_hours * 36.0
+        elapsed_df = live_df[live_df["Interval_EST"] <= live_slot]
+        active_row = live_df[live_df["Interval_EST"] == live_slot].iloc[0]
+        live_sla = round(min(98.5, max(61.0, 83.5 - (spike_pct * 0.45) + float(rng_live.uniform(-2.2, 2.2)))), 1)
+        final_ot = live_df["Voluntary_OT_Triggered"].sum() * 0.5
+        saved_ot = (base_df["Voluntary_OT_Triggered"].sum() * 0.5 - final_ot) * 36.0
 
         k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric(f"Calls So Far ({live_cutoff_interval} EST)", f"{int(active_row['Live_Call_Vol'])} calls", f"{calls_waiting} callers in queue")
-        k2.metric("Real-Time Queue SLA", f"{live_sla_now}%", f"{live_sla_now - global_sla_goal:+.1f}% vs {global_sla_goal}% Goal")
-        k3.metric("Max Claims Reskilled", f"{elapsed_df['Reskill_Claims_to_Voice'].max()} / {bo_pool_avail} Pool")
-        k4.metric("Total OT Hours Needed", f"{final_ot_hours:.1f} hrs", f"${final_ot_cost:,.0f} Est. Cost", delta_color="inverse")
-        k5.metric("OT Budget Saved", f"${ot_cost_saved:,.0f}", "Via Coaching Deferral" if defer_coaching else "Toggle Off")
+        k1.metric(f"Calls ({live_slot})", f"{int(active_row['Live_Call_Vol'])}", f"{int(rng_live.integers(0, 8))} waiting")
+        k2.metric("Real-Time SLA", f"{live_sla}%", f"{live_sla - global_sla_goal:+.1f}% vs Goal")
+        k3.metric("Claims Reskilled", f"{elapsed_df['Reskill_Claims_to_Voice'].max()} / {bo_pool}")
+        k4.metric("OT Hours Needed", f"{final_ot:.1f} hrs", f"${final_ot * 36:,.0f} Cost", delta_color="inverse")
+        k5.metric("OT Saved", f"${saved_ot:,.0f}")
+
+        # 3-Shift Live Roster Breakdown (Delegated to adherence_alerts_automation.py)
+        est_hour = int(live_slot.split(":")[0]) + (int(live_slot.split(":")[1]) / 60.0)
+        roster_3s = rta_mod.get_live_3shift_roster(df_skill, selected_date, est_hour, is_us_holiday, is_india_holiday)
+        act_df = roster_3s[roster_3s["Shift_Status"].str.contains("Working Now")]
+        oth_df = roster_3s[roster_3s["Shift_Status"].str.contains("Other Shift")]
+        off_df = roster_3s[roster_3s["Shift_Status"].str.contains("Off|Holiday")]
+
+        st.divider()
+        r1, r2, r3, r4 = st.columns(4)
+        r1.metric("🟢 Working Now (Active Shift)", f"{max(0, len(act_df) - absences)} Agents", f"{len(act_df)} Sched - {absences} Absent")
+        r2.metric("🟡 Other 2 Shifts Today", f"{len(oth_df)} Agents")
+        r3.metric("⚪ Weekly Off / Holiday", f"{len(off_df)} Agents")
+        r4.metric("🏢 Total 3-Shift Pool", f"{len(roster_3s)} Employees")
+
+        with st.expander("📋 View Who Is Working in Each Shift & Who Is Off", expanded=False):
+            tab1, tab2, tab3 = st.tabs([f"🟢 Active ({len(act_df)})", f"🟡 Other 2 Shifts ({len(oth_df)})", f"⚪ Off/Holiday ({len(off_df)})"])
+            tab1.dataframe(act_df, use_container_width=True, hide_index=True)
+            tab2.dataframe(oth_df, use_container_width=True, hide_index=True)
+            tab3.dataframe(off_df, use_container_width=True, hide_index=True)
 
         fig_live = go.Figure()
-        fig_live.add_trace(go.Bar(
-            x=elapsed_df["Interval_EST"],
-            y=elapsed_df["Available_Voice_Staff"],
-            name="Base Voice Staff (Live)",
-            marker_color="#E74C3C"
-        ))
-        fig_live.add_trace(go.Bar(
-            x=elapsed_df["Interval_EST"],
-            y=elapsed_df["Reskill_Claims_to_Voice"],
-            name="Reskilled Claims Agents (Live)",
-            marker_color="#F1C40F"
-        ))
-        fig_live.add_trace(go.Bar(
-            x=elapsed_df["Interval_EST"],
-            y=elapsed_df["Voluntary_OT_Triggered"],
-            name="Voluntary OT Agents (Live)",
-            marker_color="#3498DB"
-        ))
-        fig_live.add_trace(go.Scatter(
-            x=elapsed_df["Interval_EST"],
-            y=elapsed_df["ErlangC_Required"],
-            name="Live Erlang C Demand (Actual)",
-            line=dict(color="#2ECC71", width=3.5),
-            mode="lines+markers"
-        ))
-        fig_live.add_trace(go.Scatter(
-            x=day_data["interval_est"],
-            y=day_data["scheduled_agents"],
-            name="Planned Shift Baseline (Full Day)",
-            line=dict(color="#64748b", width=1.5, dash="dot"),
-            mode="lines"
-        ))
-
-        cutoff_idx = live_opt_df["Interval_EST"].tolist().index(live_cutoff_interval)
-        fig_live.add_shape(
-            type="line",
-            x0=cutoff_idx, x1=cutoff_idx,
-            y0=0, y1=1, yref="paper",
-            line=dict(color="#38bdf8", width=2, dash="dash")
-        )
-        fig_live.add_annotation(
-            x=cutoff_idx, y=1.06, yref="paper",
-            text=f"LIVE NOW ({now_est.strftime('%I:%M:%S %p EST')})",
-            showarrow=False,
-            font=dict(color="#38bdf8", size=12)
-        )
-
-        fig_live.update_layout(
-            barmode="stack",
-            template="plotly_dark",
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(15,23,42,0.6)",
-            title=f"Live Progressive Intraday Graph — {selected_date} (Elapsed up to {live_cutoff_interval} EST)",
-            xaxis=dict(categoryorder="array", categoryarray=interval_options, title="Interval (US EST)"),
-            yaxis=dict(title="Agent Headcount"),
-            hovermode="x unified"
-        )
+        for col, name, color in [("Available_Voice_Staff", "Voice Staff", "#E74C3C"), ("Reskill_Claims_to_Voice", "Reskilled Claims", "#F1C40F"), ("Voluntary_OT_Triggered", "Voluntary OT", "#3498DB")]:
+            fig_live.add_trace(go.Bar(x=elapsed_df["Interval_EST"], y=elapsed_df[col], name=name, marker_color=color))
+        fig_live.add_trace(go.Scatter(x=elapsed_df["Interval_EST"], y=elapsed_df["ErlangC_Required"], name="Live Demand", line=dict(color="#2ECC71", width=3)))
+        fig_live.update_layout(barmode="stack", template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(15,23,42,0.6)", hovermode="x unified")
         st.plotly_chart(fig_live, use_container_width=True)
 
         late_df = rta_mod.filter_adherence_alerts(df_log, late_cutoff, adherence_goal)
-        today_late_count = len(late_df[late_df["date"] == selected_date])
-        peak_row = live_opt_df.loc[live_opt_df["Live_Call_Vol"].idxmax()]
+        handover_text = f"24/7 3-SHIFT HANDOVER ({selected_date} @ {live_slot} EST)\nWorking Now: {max(0, len(act_df) - absences)} | Other 2 Shifts: {len(oth_df)} | Off/Holiday: {len(off_df)}\nLive SLA: {live_sla}% | Surge: {spike_pct:+d}% | OT Needed: {final_ot:.1f} hrs (${final_ot * 36:,.0f})"
 
-        with st.expander("📄 One-Click US Operations Shift Handover Report (Stakeholder Update)", expanded=False):
-            handover_text = f"""US MEDICAID CONTACT CENTER — END-OF-SHIFT RTA HANDOVER SUMMARY
-Date: {selected_date} | Generated: {now_est.strftime('%I:%M:%S %p EST')} ({now_ist.strftime('%I:%M:%S %p IST')})
----------------------------------------------------------------------------
-1. VOLUME & SLA PERFORMANCE:
-   - Forecasted Calls: {int(day_data['forecast_call_volume'].sum()):,} | Projected Live Volume: {int(live_opt_df['Live_Call_Vol'].sum()):,} ({live_spike_pct:+d}% variance)
-   - Current Interval ({live_cutoff_interval} EST): {int(active_row['Live_Call_Vol'])} calls arrived so far | Real-Time SLA: {live_sla_now}% | Callers Waiting: {calls_waiting}
-   - Peak Interval Load: {peak_row['Interval_EST']} EST ({int(peak_row['Live_Call_Vol'])} calls; {int(peak_row['ErlangC_Required'])} agents required)
-
-2. REAL-TIME MITIGATION & COST CONTROL ACTIONS:
-   - Coaching & Huddles Deferred: {'YES (+3 FTEs recovered at $0 cost)' if defer_coaching else 'NO'}
-   - Back-Office Cross-Skilling: Up to {int(live_opt_df['Reskill_Claims_to_Voice'].max())} Claims agents reskilled to Voice queues during peak intervals
-   - Voluntary Overtime Authorized: {final_ot_hours:.1f} total OT hours (${final_ot_cost:,.0f} est. spend | ${ot_cost_saved:,.0f} saved via coaching deferral)
-
-3. SCHEDULE ADHERENCE & SHRINKAGE NOTES:
-   - Unplanned Absences Logged: {live_absences} FTEs
-   - Late Login / Adherence Exceptions Flagged Today: {today_late_count} agents (Threshold: >{late_cutoff} mins late or <{adherence_goal}% adherence)"""
+        with st.expander("📄 Shift Handover Report (PDF Letterhead & Email)", expanded=False):
             st.code(handover_text, language="text")
-            st.download_button(
-                "⬇️ Download Shift Handover Brief (.txt)",
-                data=handover_text.encode("utf-8"),
-                file_name=f"US_Ops_Shift_Handover_{selected_date}.txt",
-                mime="text/plain"
-            )
+            b1, b2, b3 = st.columns(3)
+            b1.download_button("⬇️ Download .txt", handover_text.encode("utf-8"), f"Handover_{selected_date}.txt", "text/plain")
+            if pdf_mod:
+                pdf_bytes = pdf_mod.generate_letterhead_pdf(selected_date, handover_text, roster_3s, live_df)
+                b2.download_button("📥 Download Letterhead PDF", pdf_bytes, f"WFM_Report_{selected_date}.pdf", "application/pdf")
+            if email_mod and b3.button("📧 Email PDF Report"):
+                pdf_bytes = pdf_mod.generate_letterhead_pdf(selected_date, handover_text, roster_3s, live_df)
+                email_mod.send_handover_email(selected_date, handover_text, pdf_bytes)
+                st.success("✅ Sent!")
 
-        st.markdown(f"**📋 Interval-by-Interval Live Optimization Action Plan ({selected_date})**")
-        st.dataframe(live_opt_df, use_container_width=True)
-        st.download_button(
-            "⬇️ Export Live RTA Action Plan (CSV)",
-            data=live_opt_df.to_csv(index=False).encode("utf-8"),
-            file_name=f"live_rta_action_plan_{selected_date}.csv",
-            mime="text/csv"
-        )
-
-        st.divider()
-        c_left, c_right = st.columns(2)
-        with c_left:
-            st.markdown("**🚨 Recent RTA Spike Mitigation Log**")
-            st.dataframe(df_rta, use_container_width=True)
-        with c_right:
-            st.markdown(f"**⏱️ Live Schedule Adherence Alerts (Including {selected_date})**")
-            st.dataframe(late_df, use_container_width=True)
+        st.dataframe(live_df, use_container_width=True)
+        c_l, c_r = st.columns(2)
+        c_l.dataframe(df_rta, use_container_width=True)
+        c_r.dataframe(late_df, use_container_width=True)
 
     render_live_rta_desk()
 
