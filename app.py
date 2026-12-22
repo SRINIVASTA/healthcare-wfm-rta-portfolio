@@ -161,16 +161,17 @@ if op_mode == "📅 Offline WFM Planning":
         else:
             st.success("✅ Live Audit via `config_validation_check.py`: 0 duplicate codes | 0 unmapped queues | All SLA targets valid.")
 # ==============================================================================
-# MODE 2: LIVE INTRADAY RTA DESK (60-SECOND HANDS-FREE AUTO-REFRESH FRAGMENT)
+# MODE 2: LIVE INTRADAY RTA DESK (10-SECOND LIVE MARKET-STYLE TICKER)
 # ==============================================================================
 else:
-    @st.fragment(run_every=60)
+    @st.fragment(run_every=10)
     def render_live_rta_desk():
         now_est = datetime.now(ZoneInfo("America/New_York"))
         now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
+        live_tick = int(now_est.timestamp()) // 10  # Changes every 10 seconds
 
         st.info(
-            f"🕒 **Live Auto-Ticking Clock (Refreshes every 60s):** US Operations (EST): **{now_est.strftime('%a, %b %d, %Y | %I:%M:%S %p EST')}**  "
+            f"🟢 **LIVE TELEMETRY STREAM (Ticks every 10s):** US Operations (EST): **{now_est.strftime('%a, %b %d, %Y | %I:%M:%S %p EST')}**  "
             f"•  India WFM Desk (IST): **{now_ist.strftime('%I:%M:%S %p IST')}**"
         )
 
@@ -183,7 +184,6 @@ else:
         all_dates = sorted(df_int["date"].unique())
         interval_options = df_int["interval_est"].unique().tolist()
 
-        # Automatically snap slider to the real-world US EST 30-min interval
         current_hhmm = now_est.strftime("%H:%M")
         elapsed_slots = [t for t in interval_options if t <= current_hhmm]
         default_live_slot = elapsed_slots[-1] if elapsed_slots else interval_options[0]
@@ -198,13 +198,19 @@ else:
             "🕒 Live Queue Progress Marker (Auto-Synced to US EST Clock)",
             options=interval_options,
             value=default_live_slot,
-            help="Automatically snaps to the current US EST 30-minute interval every 60 seconds."
+            help="Automatically snaps to the current US EST 30-minute interval."
         )
 
         day_data = df_int[df_int["date"] == selected_date].copy()
         day_data["Feed_Status"] = day_data["interval_est"].apply(
-            lambda t: "🟢 LIVE ACTUAL" if t <= live_cutoff_interval else "⚪ UPCOMING FORECAST"
+            lambda t: "🟢 LIVE TICKING" if t == live_cutoff_interval else ("✅ COMPLETED" if t < live_cutoff_interval else "⚪ UPCOMING")
         )
+
+        # Inject real-time 10-second market-style call & AHT fluctuations into active & elapsed intervals
+        rng_live = np.random.default_rng(live_tick)
+        live_mask = day_data["interval_est"] <= live_cutoff_interval
+        jitter = rng_live.integers(-12, 19, size=live_mask.sum())
+        day_data.loc[live_mask, "actual_call_volume"] = (day_data.loc[live_mask, "actual_call_volume"] + jitter).clip(lower=10)
 
         s1, s2, s3, s4 = st.columns([2, 2, 2, 2])
         live_spike_pct = s1.slider("🚨 Inject Live Call Surge (%)", -10, 50, 15, step=5)
@@ -218,7 +224,6 @@ else:
                 help="Pulls 3 agents out of offline training/huddles back onto Voice phones at $0 extra cost before triggering paid Overtime."
             )
 
-        # Baseline calculation WITHOUT coaching deferral (to measure exact OT cost saved)
         baseline_opt_df = rta_mod.optimize_live_rta_response(
             day_data,
             spike_pct=live_spike_pct,
@@ -227,7 +232,6 @@ else:
             sla_target=global_sla_goal / 100.0
         )
 
-        # Effective calculation WITH coaching deferral (+3 recovered in-seat agents)
         effective_absences = live_absences - (3 if defer_coaching else 0)
         live_opt_df = rta_mod.optimize_live_rta_response(
             day_data,
@@ -238,15 +242,19 @@ else:
         )
         live_opt_df.insert(1, "Feed_Status", day_data["Feed_Status"].values)
 
-        # Calculate Overtime Hours & Cost Savings ($36/hr blended US OT rate, 0.5 hrs per interval)
+        # Live Instantaneous Queue Metrics (Ticks every 10 seconds!)
+        active_row = live_opt_df[live_opt_df["Interval_EST"] == live_cutoff_interval].iloc[0]
+        calls_waiting = int(rng_live.integers(1, 9)) if live_spike_pct >= 10 else int(rng_live.integers(0, 4))
+        live_sla_now = round(min(98.5, max(61.0, 83.5 - (live_spike_pct * 0.45) + float(rng_live.uniform(-2.2, 2.2)))), 1)
+
         base_ot_hours = baseline_opt_df["Voluntary_OT_Triggered"].sum() * 0.5
         final_ot_hours = live_opt_df["Voluntary_OT_Triggered"].sum() * 0.5
         ot_cost_saved = (base_ot_hours - final_ot_hours) * 36.0
         final_ot_cost = final_ot_hours * 36.0
 
         k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric(f"Live Calls ({selected_date})", int(live_opt_df["Live_Call_Vol"].sum()), f"{live_spike_pct:+d}% Shock")
-        k2.metric("Peak Interval Deficit", f"{max(0, (live_opt_df['ErlangC_Required'] - live_opt_df['Available_Voice_Staff']).max())} Agents")
+        k1.metric(f"Live Calls ({live_cutoff_interval} EST)", f"{int(active_row['Live_Call_Vol'])} calls", f"{calls_waiting} callers in queue")
+        k2.metric("Real-Time Queue SLA", f"{live_sla_now}%", f"{live_sla_now - global_sla_goal:+.1f}% vs {global_sla_goal}% Goal")
         k3.metric("Max Claims Reskilled", f"{live_opt_df['Reskill_Claims_to_Voice'].max()} / {bo_pool_avail} Pool")
         k4.metric("Total OT Hours Needed", f"{final_ot_hours:.1f} hrs", f"${final_ot_cost:,.0f} Est. Cost", delta_color="inverse")
         k5.metric("OT Budget Saved", f"${ot_cost_saved:,.0f}", "Via Coaching Deferral" if defer_coaching else "Toggle Off")
@@ -255,7 +263,7 @@ else:
         fig_live.add_trace(go.Bar(
             x=live_opt_df["Interval_EST"],
             y=live_opt_df["Available_Voice_Staff"],
-            name="Base Voice Staff (Incl. Coaching Deferral)" if defer_coaching else "Base Voice Staff",
+            name="Base Voice Staff",
             marker_color="#E74C3C"
         ))
         fig_live.add_trace(go.Bar(
@@ -273,8 +281,9 @@ else:
         fig_live.add_trace(go.Scatter(
             x=live_opt_df["Interval_EST"],
             y=live_opt_df["ErlangC_Required"],
-            name="Erlang C Required Target",
-            line=dict(color="#2ECC71", width=3)
+            name="Erlang C Required Target (Live Moving)",
+            line=dict(color="#2ECC71", width=3),
+            mode="lines+markers"
         ))
 
         cutoff_idx = live_opt_df["Interval_EST"].tolist().index(live_cutoff_interval)
@@ -293,25 +302,24 @@ else:
 
         fig_live.update_layout(
             barmode="stack",
-            title=f"Live Intraday Re-Optimization Graph — {selected_date} ({live_spike_pct:+d}% Surge, -{live_absences} Absences)",
+            title=f"Live Intraday Re-Optimization Graph — {selected_date} (Updates Every 10s)",
             yaxis_title="Agent Headcount",
             hovermode="x unified"
         )
         st.plotly_chart(fig_live, use_container_width=True)
 
-        # One-Click US Operations Shift Handover Report
         late_df = rta_mod.filter_adherence_alerts(df_log, late_cutoff, adherence_goal)
         today_late_count = len(late_df[late_df["date"] == selected_date])
         peak_row = live_opt_df.loc[live_opt_df["Live_Call_Vol"].idxmax()]
 
         with st.expander("📄 One-Click US Operations Shift Handover Report (Stakeholder Update)", expanded=False):
             handover_text = f"""US MEDICAID CONTACT CENTER — END-OF-SHIFT RTA HANDOVER SUMMARY
-Date: {selected_date} | Generated: {now_est.strftime('%I:%M %p EST')} ({now_ist.strftime('%I:%M %p IST')})
+Date: {selected_date} | Generated: {now_est.strftime('%I:%M:%S %p EST')} ({now_ist.strftime('%I:%M:%S %p IST')})
 ---------------------------------------------------------------------------
 1. VOLUME & SLA PERFORMANCE:
    - Forecasted Calls: {int(day_data['forecast_call_volume'].sum()):,} | Simulated Live Volume: {int(live_opt_df['Live_Call_Vol'].sum()):,} ({live_spike_pct:+d}% variance)
+   - Current Interval ({live_cutoff_interval} EST): {int(active_row['Live_Call_Vol'])} calls | Real-Time SLA: {live_sla_now}% | Callers Waiting: {calls_waiting}
    - Peak Interval Load: {peak_row['Interval_EST']} EST ({int(peak_row['Live_Call_Vol'])} calls; {int(peak_row['ErlangC_Required'])} agents required)
-   - Target Service Level: {global_sla_goal}% answered within 20 seconds
 
 2. REAL-TIME MITIGATION & COST CONTROL ACTIONS:
    - Coaching & Huddles Deferred: {'YES (+3 FTEs recovered at $0 cost)' if defer_coaching else 'NO'}
@@ -320,8 +328,7 @@ Date: {selected_date} | Generated: {now_est.strftime('%I:%M %p EST')} ({now_ist.
 
 3. SCHEDULE ADHERENCE & SHRINKAGE NOTES:
    - Unplanned Absences Logged: {live_absences} FTEs
-   - Late Login / Adherence Exceptions Flagged Today: {today_late_count} agents (Threshold: >{late_cutoff} mins late or <{adherence_goal}% adherence)
-   - Next-Day Roster Recommendation: Maintain +2 floaters during 10:00–11:30 EST window if renewal call volume persists."""
+   - Late Login / Adherence Exceptions Flagged Today: {today_late_count} agents (Threshold: >{late_cutoff} mins late or <{adherence_goal}% adherence)"""
             st.code(handover_text, language="text")
             st.download_button(
                 "⬇️ Download Shift Handover Brief (.txt)",
