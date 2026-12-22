@@ -207,15 +207,34 @@ else:
 
         with st.expander("📄 Shift Handover Report (PDF Letterhead & Email)", expanded=False):
             st.code(handover_text, language="text")
+            recipient_input = st.text_input(
+                "📧 Stakeholder Recipient Email(s) (comma-separated, leave blank for st.secrets default)",
+                placeholder="ops-lead@company.com, wfm-desk@company.com"
+            )
             b1, b2, b3 = st.columns(3)
-            b1.download_button("⬇️ Download .txt", handover_text.encode("utf-8"), f"Handover_{selected_date}.txt", "text/plain")
+            b1.download_button(
+                "⬇️ Download .txt",
+                handover_text.encode("utf-8"),
+                f"Handover_{selected_date}.txt",
+                "text/plain"
+            )
             if pdf_mod:
                 pdf_bytes = pdf_mod.generate_letterhead_pdf(selected_date, handover_text, roster_3s, live_df)
-                b2.download_button("📥 Download Letterhead PDF", pdf_bytes, f"WFM_Report_{selected_date}.pdf", "application/pdf")
+                b2.download_button(
+                    "📥 Download Letterhead PDF",
+                    pdf_bytes,
+                    f"WFM_Report_{selected_date}.pdf",
+                    "application/pdf"
+                )
             if email_mod and b3.button("📧 Email PDF Report"):
                 pdf_bytes = pdf_mod.generate_letterhead_pdf(selected_date, handover_text, roster_3s, live_df)
-                email_mod.send_handover_email(selected_date, handover_text, pdf_bytes)
-                st.success("✅ Sent!")
+                ok, status_msg = email_mod.send_handover_email(
+                    selected_date, handover_text, pdf_bytes, recipient_email=recipient_input
+                )
+                if ok:
+                    st.success(f"✅ {status_msg}")
+                else:
+                    st.error(f"❌ {status_msg}")
 
         st.dataframe(live_df, use_container_width=True)
         c_l, c_r = st.columns(2)
