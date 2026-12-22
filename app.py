@@ -8,6 +8,7 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
+import ui_components as ui
 
 def load_module(module_name, file_path):
     spec = importlib.util.spec_from_file_location(module_name, file_path)
@@ -27,8 +28,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
-
-import ui_components as ui
 ui.inject_wfm_dark_css()
 
 @st.cache_data
@@ -43,7 +42,7 @@ with st.sidebar:
     op_mode = st.radio(
         "Select Operational Mode",
         ["🔴 Live Intraday RTA Desk", "📅 Offline WFM Planning"],
-        help="Switch between Real-Time Queue Mitigation (Live Auto-Tick) and Pre-Shift Roster Optimization (Offline)"
+        help="Switch between Real-Time Queue Mitigation (Live Progressive Feed) and Pre-Shift Roster Optimization (Offline)"
     )
     st.divider()
 
@@ -61,7 +60,7 @@ with st.sidebar:
         st.rerun()
 
     st.divider()
-    st.caption("Hands-Free 60s Live Auto-Refresh | 100% Synthetic Data")
+    st.caption("10s Live Telemetry Stream | 100% Synthetic Data")
 
 st.title("🏥 Healthcare WFM & Real-Time Analyst (RTA) Command Center")
 
@@ -130,7 +129,16 @@ if op_mode == "📅 Offline WFM Planning":
             fig_opt = go.Figure()
             fig_opt.add_trace(go.Bar(x=cov_df["Interval_EST"], y=cov_df["Required_Agents"], name="Required Agents", marker_color="#95A5A6"))
             fig_opt.add_trace(go.Scatter(x=cov_df["Interval_EST"], y=cov_df["Optimized_Staff_Supply"], name="Optimized Shift Supply", line=dict(color="#2ECC71", width=3)))
-            fig_opt.update_layout(title="Optimized Shift Supply vs. Erlang C Demand", xaxis_title="Interval (EST)", yaxis_title="Headcount", hovermode="x unified", height=340)
+            fig_opt.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(15,23,42,0.6)",
+                title="Optimized Shift Supply vs. Erlang C Demand",
+                xaxis_title="Interval (EST)",
+                yaxis_title="Headcount",
+                hovermode="x unified",
+                height=340
+            )
             st.plotly_chart(fig_opt, use_container_width=True)
 
         st.divider()
@@ -152,6 +160,7 @@ if op_mode == "📅 Offline WFM Planning":
 
         st.metric("Overall Monthly Forecast MAPE", f"{daily_summary['APE_%'].mean():.2f}%", "Target: < 8.0%")
         fig_var = px.line(daily_summary, x="date", y=["forecast_call_volume", "actual_call_volume"], markers=True, title="Daily Forecast vs. Actual Inbound Calls")
+        fig_var.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(15,23,42,0.6)")
         st.plotly_chart(fig_var, use_container_width=True)
         st.dataframe(daily_summary, use_container_width=True)
 
@@ -165,14 +174,14 @@ if op_mode == "📅 Offline WFM Planning":
         else:
             st.success("✅ Live Audit via `config_validation_check.py`: 0 duplicate codes | 0 unmapped queues | All SLA targets valid.")
 # ==============================================================================
-# MODE 2: LIVE INTRADAY RTA DESK (10-SECOND LIVE MARKET-STYLE TICKER)
+# MODE 2: LIVE INTRADAY RTA DESK (10-SECOND PROGRESSIVE LIVE TELEMETRY)
 # ==============================================================================
 else:
     @st.fragment(run_every=10)
     def render_live_rta_desk():
         now_est = datetime.now(ZoneInfo("America/New_York"))
         now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
-        live_tick = int(now_est.timestamp()) // 10  # Changes every 10 seconds
+        live_tick = int(now_est.timestamp()) // 10
 
         st.info(
             f"🟢 **LIVE TELEMETRY STREAM (Ticks every 10s):** US Operations (EST): **{now_est.strftime('%a, %b %d, %Y | %I:%M:%S %p EST')}**  "
@@ -188,6 +197,7 @@ else:
         all_dates = sorted(df_int["date"].unique())
         interval_options = df_int["interval_est"].unique().tolist()
 
+        # Automatically snap slider to the real-world US EST 30-min interval
         current_hhmm = now_est.strftime("%H:%M")
         elapsed_slots = [t for t in interval_options if t <= current_hhmm]
         default_live_slot = elapsed_slots[-1] if elapsed_slots else interval_options[0]
@@ -202,7 +212,7 @@ else:
             "🕒 Live Queue Progress Marker (Auto-Synced to US EST Clock)",
             options=interval_options,
             value=default_live_slot,
-            help="Automatically snaps to the current US EST 30-minute interval."
+            help="Automatically advances across the shift every 30 minutes."
         )
 
         day_data = df_int[df_int["date"] == selected_date].copy()
@@ -240,6 +250,7 @@ else:
             cross_trained_pool=bo_pool_avail,
             sla_target=global_sla_goal / 100.0
         )
+
         effective_absences = live_absences - (3 if defer_coaching else 0)
         live_opt_df = rta_mod.optimize_live_rta_response(
             day_data,
@@ -250,7 +261,9 @@ else:
         )
         live_opt_df.insert(1, "Feed_Status", day_data["Feed_Status"].values)
 
-        # Live Instantaneous Queue Metrics (Ticks every 10 seconds!)
+        # Slice live actuals ONLY up to LIVE NOW so the graph grows left-to-right in real time!
+        elapsed_df = live_opt_df[live_opt_df["Interval_EST"] <= live_cutoff_interval].copy()
+
         active_row = live_opt_df[live_opt_df["Interval_EST"] == live_cutoff_interval].iloc[0]
         calls_waiting = int(rng_live.integers(1, 9)) if live_spike_pct >= 10 else int(rng_live.integers(0, 4))
         live_sla_now = round(min(98.5, max(61.0, 83.5 - (live_spike_pct * 0.45) + float(rng_live.uniform(-2.2, 2.2)))), 1)
@@ -261,37 +274,44 @@ else:
         final_ot_cost = final_ot_hours * 36.0
 
         k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric(f"Live Calls ({live_cutoff_interval} EST)", f"{int(active_row['Live_Call_Vol'])} calls", f"{calls_waiting} callers in queue")
+        k1.metric(f"Calls So Far ({live_cutoff_interval} EST)", f"{int(active_row['Live_Call_Vol'])} calls", f"{calls_waiting} callers in queue")
         k2.metric("Real-Time Queue SLA", f"{live_sla_now}%", f"{live_sla_now - global_sla_goal:+.1f}% vs {global_sla_goal}% Goal")
-        k3.metric("Max Claims Reskilled", f"{live_opt_df['Reskill_Claims_to_Voice'].max()} / {bo_pool_avail} Pool")
+        k3.metric("Max Claims Reskilled", f"{elapsed_df['Reskill_Claims_to_Voice'].max()} / {bo_pool_avail} Pool")
         k4.metric("Total OT Hours Needed", f"{final_ot_hours:.1f} hrs", f"${final_ot_cost:,.0f} Est. Cost", delta_color="inverse")
         k5.metric("OT Budget Saved", f"${ot_cost_saved:,.0f}", "Via Coaching Deferral" if defer_coaching else "Toggle Off")
 
         fig_live = go.Figure()
         fig_live.add_trace(go.Bar(
-            x=live_opt_df["Interval_EST"],
-            y=live_opt_df["Available_Voice_Staff"],
-            name="Base Voice Staff",
+            x=elapsed_df["Interval_EST"],
+            y=elapsed_df["Available_Voice_Staff"],
+            name="Base Voice Staff (Live)",
             marker_color="#E74C3C"
         ))
         fig_live.add_trace(go.Bar(
-            x=live_opt_df["Interval_EST"],
-            y=live_opt_df["Reskill_Claims_to_Voice"],
-            name="Reskilled Claims Agents",
+            x=elapsed_df["Interval_EST"],
+            y=elapsed_df["Reskill_Claims_to_Voice"],
+            name="Reskilled Claims Agents (Live)",
             marker_color="#F1C40F"
         ))
         fig_live.add_trace(go.Bar(
-            x=live_opt_df["Interval_EST"],
-            y=live_opt_df["Voluntary_OT_Triggered"],
-            name="Voluntary OT Agents",
+            x=elapsed_df["Interval_EST"],
+            y=elapsed_df["Voluntary_OT_Triggered"],
+            name="Voluntary OT Agents (Live)",
             marker_color="#3498DB"
         ))
         fig_live.add_trace(go.Scatter(
-            x=live_opt_df["Interval_EST"],
-            y=live_opt_df["ErlangC_Required"],
-            name="Erlang C Required Target (Live Moving)",
-            line=dict(color="#2ECC71", width=3),
+            x=elapsed_df["Interval_EST"],
+            y=elapsed_df["ErlangC_Required"],
+            name="Live Erlang C Demand (Actual)",
+            line=dict(color="#2ECC71", width=3.5),
             mode="lines+markers"
+        ))
+        fig_live.add_trace(go.Scatter(
+            x=day_data["interval_est"],
+            y=day_data["scheduled_agents"],
+            name="Planned Shift Baseline (Full Day)",
+            line=dict(color="#64748b", width=1.5, dash="dot"),
+            mode="lines"
         ))
 
         cutoff_idx = live_opt_df["Interval_EST"].tolist().index(live_cutoff_interval)
@@ -299,19 +319,23 @@ else:
             type="line",
             x0=cutoff_idx, x1=cutoff_idx,
             y0=0, y1=1, yref="paper",
-            line=dict(color="#111111", width=2, dash="dash")
+            line=dict(color="#38bdf8", width=2, dash="dash")
         )
         fig_live.add_annotation(
-            x=cutoff_idx, y=1.05, yref="paper",
-            text=f"LIVE NOW ({live_cutoff_interval} EST)",
+            x=cutoff_idx, y=1.06, yref="paper",
+            text=f"LIVE NOW ({now_est.strftime('%I:%M:%S %p EST')})",
             showarrow=False,
-            font=dict(color="#111111", size=12)
+            font=dict(color="#38bdf8", size=12)
         )
 
         fig_live.update_layout(
             barmode="stack",
-            title=f"Live Intraday Re-Optimization Graph — {selected_date} (Updates Every 10s)",
-            yaxis_title="Agent Headcount",
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(15,23,42,0.6)",
+            title=f"Live Progressive Intraday Graph — {selected_date} (Elapsed up to {live_cutoff_interval} EST)",
+            xaxis=dict(categoryorder="array", categoryarray=interval_options, title="Interval (US EST)"),
+            yaxis=dict(title="Agent Headcount"),
             hovermode="x unified"
         )
         st.plotly_chart(fig_live, use_container_width=True)
@@ -325,8 +349,8 @@ else:
 Date: {selected_date} | Generated: {now_est.strftime('%I:%M:%S %p EST')} ({now_ist.strftime('%I:%M:%S %p IST')})
 ---------------------------------------------------------------------------
 1. VOLUME & SLA PERFORMANCE:
-   - Forecasted Calls: {int(day_data['forecast_call_volume'].sum()):,} | Simulated Live Volume: {int(live_opt_df['Live_Call_Vol'].sum()):,} ({live_spike_pct:+d}% variance)
-   - Current Interval ({live_cutoff_interval} EST): {int(active_row['Live_Call_Vol'])} calls | Real-Time SLA: {live_sla_now}% | Callers Waiting: {calls_waiting}
+   - Forecasted Calls: {int(day_data['forecast_call_volume'].sum()):,} | Projected Live Volume: {int(live_opt_df['Live_Call_Vol'].sum()):,} ({live_spike_pct:+d}% variance)
+   - Current Interval ({live_cutoff_interval} EST): {int(active_row['Live_Call_Vol'])} calls arrived so far | Real-Time SLA: {live_sla_now}% | Callers Waiting: {calls_waiting}
    - Peak Interval Load: {peak_row['Interval_EST']} EST ({int(peak_row['Live_Call_Vol'])} calls; {int(peak_row['ErlangC_Required'])} agents required)
 
 2. REAL-TIME MITIGATION & COST CONTROL ACTIONS:
@@ -364,4 +388,5 @@ Date: {selected_date} | Generated: {now_est.strftime('%I:%M:%S %p EST')} ({now_i
             st.dataframe(late_df, use_container_width=True)
 
     render_live_rta_desk()
+
 ui.render_footer()
