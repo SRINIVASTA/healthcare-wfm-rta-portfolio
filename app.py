@@ -111,7 +111,10 @@ if op_mode == "📅 Offline WFM Planning":
         st.dataframe(df_route, use_container_width=True)
         st.dataframe(df_hours, use_container_width=True)
         errors = cfg_mod.validate_medicaid_dataframes(df_route, df_hours)
-        st.error(f"❌ Audit Failed: {errors}") if errors else st.success("✅ Config Audit Passed: 0 errors.")
+        if errors:
+            st.error(f"❌ Audit Failed: {errors}")
+        else:
+            st.success("✅ Config Audit Passed: 0 errors.")
 else:
     @st.fragment(run_every=10)
     def render_live_rta_desk():
