@@ -2,7 +2,7 @@ import streamlit as st
 
 
 def inject_wfm_dark_css() -> None:
-    """Injects responsive dark-mode styling and fixed bottom branding bar CSS."""
+    """Injects responsive dark-mode styling, hides Streamlit toolbar chrome, and styles the fixed branding bar."""
     st.markdown(
         """
         <style>
@@ -11,10 +11,21 @@ def inject_wfm_dark_css() -> None:
             background-color: #0b0f19;
             color: #f8fafc;
         }
-        #MainMenu, footer {
-            visibility: hidden;
-            height: 0;
+
+        /* --- HIDE STREAMLIT SHARE, STAR, EDIT, GITHUB & DEPLOY ICONS (KEEP SIDEBAR TOGGLE) --- */
+        [data-testid="stToolbar"],
+        [data-testid="stDecoration"],
+        [data-testid="stStatusWidget"],
+        .stDeployButton,
+        #MainMenu,
+        footer {
+            display: none !important;
+            visibility: hidden !important;
         }
+        header[data-testid="stHeader"] {
+            background: transparent !important;
+        }
+
         .block-container {
             padding-top: clamp(1rem, 2vh, 1.75rem) !important;
             padding-bottom: clamp(3.5rem, 6vh, 4.5rem) !important;
@@ -95,9 +106,9 @@ def render_footer() -> None:
     <div class="brand-footer">
         <span>🏥 <strong>Healthcare WFM &amp; RTA Command Center</strong> • Built by <strong>T A Srinivas (Srinivasta)</strong> • Tanakala AI Solutions</span>
         <span class="footer-separator">|</span>
-        <a href="https://www.linkedin.com/in/srinivas-t-a-557637119/" target="_blank" rel="noopener noreferrer">LinkedIn</a>
+        <a href="https://linkedin.com" target="_blank" rel="noopener noreferrer">LinkedIn</a>
         <span class="footer-separator">•</span>
-        <a href="https://srinivasta.github.io" target="_blank" rel="noopener noreferrer">Website</a>
+        <a href="https://github.io" target="_blank" rel="noopener noreferrer">Website</a>
         <span class="footer-separator">•</span>
         <a href="mailto:tasrinivass@gmail.com">Email</a>
     </div>
