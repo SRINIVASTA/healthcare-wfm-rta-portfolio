@@ -174,3 +174,17 @@ def filter_report_by_shift(
 
     filtered_live = live_df[live_df["Interval_EST"].apply(in_selected_shift)].copy()
     return filtered_roster, filtered_live
+
+def summarize_shift_by_team(filt_roster: pd.DataFrame) -> pd.DataFrame:
+    """Summarizes active working staff vs. Weekly Off / Holiday staff per delivery team."""
+    if "team" not in filt_roster.columns or filt_roster.empty:
+        return pd.DataFrame()
+
+    df = filt_roster.copy()
+    df["Is_Off"] = df["Shift_Status"].str.contains("Off|Holiday", na=False)
+    team_summary = df.groupby("team", as_index=False).agg(
+        Total_Assigned=("agent_id", "count"),
+        Working_Active=("Is_Off", lambda x: int((~x).sum())),
+        Weekly_Off_Holiday=("Is_Off", lambda x: int(x.sum()))
+    )
+    return team_summary
