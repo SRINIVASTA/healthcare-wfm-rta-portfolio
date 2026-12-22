@@ -4,6 +4,7 @@ import pandas as pd
 from scipy.optimize import milp, LinearConstraint, Bounds
 
 def erlang_c_required(vol_30m, aht_sec, sla_target=0.80, target_sec=20):
+    """Calculates minimum in-seat agents needed for a 30-min interval to meet target SLA."""
     if vol_30m <= 0:
         return 1
     u = (vol_30m * aht_sec) / 1800.0
@@ -21,6 +22,7 @@ def erlang_c_required(vol_30m, aht_sec, sla_target=0.80, target_sec=20):
     return agents
 
 def build_shift_vector(n_intervals, start_idx, end_idx, lunch_idx):
+    """Builds a binary interval coverage vector (1 = Active on Queue, 0 = Off-Shift or 30m Lunch)."""
     vec = np.zeros(n_intervals, dtype=int)
     vec[start_idx:end_idx] = 1
     if 0 <= lunch_idx < n_intervals:
@@ -29,9 +31,9 @@ def build_shift_vector(n_intervals, start_idx, end_idx, lunch_idx):
 
 def optimize_intraday_shifts(day_df, sla_target=0.80, shrinkage=0.25):
     """
-    Uses Mixed-Integer Linear Programming (MILP) to find the optimal number of agents
-    to assign to 5 staggered US EST shift patterns (with staggered 30-min lunches)
-    to cover every 30-minute interval demand at minimum headcount cost.
+    Offline Pre-Shift Optimizer: Uses Mixed-Integer Linear Programming (MILP) to find
+    the minimum agents across 5 staggered US EST shift patterns (with staggered 30-min lunches)
+    to cover every 30-minute interval demand curve.
     """
     intervals = day_df["interval_est"].tolist()
     n_int = len(intervals)
@@ -81,9 +83,3 @@ def optimize_intraday_shifts(day_df, sla_target=0.80, shrinkage=0.25):
     })
 
     return roster_plan, coverage_df
-
-def calculate_rta_reskill_recommendation(actual_calls, actual_aht, current_staffed, sla_target=0.80):
-    """Calculates exact back-office agents needed to move to Voice to restore SLA."""
-    needed = erlang_c_required(actual_calls, actual_aht, sla_target)
-    gap = max(0, needed - current_staffed)
-    return needed, gap
