@@ -77,7 +77,10 @@ if op_mode == "📅 Offline WFM Planning":
 
         st.divider()
         all_dates_off = sorted(df_int["date"].unique())
-        opt_day = st.selectbox("Select Date for 24/7 3-Shift Roster", all_dates_off, index=len(all_dates_off) - 1)
+        today_str = now_est.strftime("%Y-%m-%d")
+        default_off_idx = all_dates_off.index(today_str) if today_str in all_dates_off else len(all_dates_off) - 1
+        opt_day = st.selectbox("Select Date for 24/7 3-Shift Roster (Includes 1-Month Advance)", all_dates_off, index=default_off_idx)
+
         roster_plan, cov_df = opt_mod.optimize_intraday_shifts(
             df_int[df_int["date"] == opt_day], sla_target=global_sla_goal / 100.0,
             shrinkage=shrinkage, is_us_holiday=is_us_holiday, is_india_holiday=is_india_holiday
@@ -100,7 +103,8 @@ if op_mode == "📅 Offline WFM Planning":
         st.dataframe(df_skill, use_container_width=True)
 
     with t_var:
-        daily_summary = df_int.groupby(["date", "day_of_week"], as_index=False).agg(
+        hist_df = df_int[df_int["record_type"] != "Advance_Forecast"] if "record_type" in df_int.columns else df_int
+        daily_summary = hist_df.groupby(["date", "day_of_week"], as_index=False).agg(
             {"forecast_call_volume": "sum", "actual_call_volume": "sum", "service_level_pct": "mean"}
         )
         daily_summary["APE_%"] = ((daily_summary["actual_call_volume"] - daily_summary["forecast_call_volume"]).abs() / daily_summary["actual_call_volume"] * 100).round(1)
@@ -127,13 +131,13 @@ else:
         if uploaded_csv is not None:
             df_int = pd.read_csv(uploaded_csv)
 
-        all_dates = sorted(df_int["date"].unique())
+        live_dates = sorted(df_int[df_int["record_type"] != "Advance_Forecast"]["date"].unique()) if "record_type" in df_int.columns else sorted(df_int["date"].unique())
         interval_options = df_int["interval_est"].unique().tolist()
         elapsed_slots = [t for t in interval_options if t <= now_est.strftime("%H:%M")]
         default_slot = elapsed_slots[-1] if elapsed_slots else interval_options[0]
 
         c_d1, c_d2 = st.columns([1, 2])
-        selected_date = c_d1.selectbox("Operating Date", all_dates, index=len(all_dates) - 1)
+        selected_date = c_d1.selectbox("Operating Date", live_dates, index=len(live_dates) - 1)
         live_slot = c_d2.select_slider("🕒 Live Progress Marker (EST)", options=interval_options, value=default_slot)
 
         day_data = df_int[df_int["date"] == selected_date].copy()
@@ -169,7 +173,7 @@ else:
         k4.metric("OT Hours Needed", f"{final_ot:.1f} hrs", f"${final_ot * 36:,.0f} Cost", delta_color="inverse")
         k5.metric("OT Saved", f"${saved_ot:,.0f}")
 
-        # 3-Shift Live Roster Breakdown (Delegated to adherence_alerts_automation.py)
+        # 3-Shift Live Roster & Per-Shift Call Summary
         est_hour = int(live_slot.split(":")[0]) + (int(live_slot.split(":")[1]) / 60.0)
         roster_3s = rta_mod.get_live_3shift_roster(df_skill, selected_date, est_hour, is_us_holiday, is_india_holiday)
         act_df = roster_3s[roster_3s["Shift_Status"].str.contains("Working Now")]
@@ -183,9 +187,7 @@ else:
         r3.metric("⚪ Weekly Off / Holiday", f"{len(off_df)} Agents")
         r4.metric("🏢 Total 3-Shift Pool", f"{len(roster_3s)} Employees")
 
-     # 👇 PASTE THIS LINE RIGHT HERE:
         st.dataframe(rta_mod.summarize_calls_by_shift(live_df, day_data), use_container_width=True, hide_index=True)
-
 
         with st.expander("📋 View Who Is Working in Each Shift & Who Is Off", expanded=False):
             tab1, tab2, tab3 = st.tabs([f"🟢 Active ({len(act_df)})", f"🟡 Other 2 Shifts ({len(oth_df)})", f"⚪ Off/Holiday ({len(off_df)})"])
