@@ -1,15 +1,13 @@
+
 # 🏥 Healthcare WFM & Real-Time Analyst (RTA) Command Center
 
-An enterprise-grade, dual-mode Workforce Management (WFM) and Real-Time Analyst (RTA) operations platform ([Live Streamlit App](https://streamlit.app)) engineered for US Medicaid customer service and claims operations across dual timezones (**US EST** & **India IST**).
+An enterprise-grade, dual-mode Workforce Management (WFM) and Real-Time Analyst (RTA) operations platform engineered for US Medicaid customer service and claims operations across dual timezones (**US EST** & **India IST**).
 
 ## About
 
 Healthcare WFM & RTA Command Center provides a modular, zero-PHI operations suite that bridges pre-shift mathematical capacity planning with real-time intraday queue mitigation.
 
 Built and maintained by [@SRINIVASTA](https://github.com/SRINIVASTA), this repository integrates an **Erlang C** staffing engine, a **Mixed-Integer Linear Programming (MILP)** shift & staggered lunch optimizer, a **10-second live market-style intraday RTA telemetry desk**, automated schedule adherence auditing, and pre-deployment Medicaid skill-routing validation.
-
-> **🔴 Live Interactive Command Center:** [Launch Streamlit App](https://streamlit.app)
-
 ---
 
 ## Modules in this Repo
