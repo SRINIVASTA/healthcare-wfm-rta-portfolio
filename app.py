@@ -128,7 +128,7 @@ with st.sidebar:
 
         recipient_input = st.text_input(
             "📧 Recipient Email(s)",
-            placeholder="Blank = st.secrets default",
+            placeholder="ta@tas.com",
             key="sb_rep_email",
         )
 
