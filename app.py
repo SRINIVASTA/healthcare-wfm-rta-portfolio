@@ -28,6 +28,9 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+import ui_components as ui
+ui.inject_wfm_dark_css()
+
 @st.cache_data
 def get_datasets(seed, current_date_str):
     return data_mod.build_wfm_datasets(seed=seed, save_to_disk=False)
@@ -361,3 +364,4 @@ Date: {selected_date} | Generated: {now_est.strftime('%I:%M:%S %p EST')} ({now_i
             st.dataframe(late_df, use_container_width=True)
 
     render_live_rta_desk()
+ui.render_footer()
