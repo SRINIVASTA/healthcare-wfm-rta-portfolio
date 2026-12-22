@@ -4,3 +4,4 @@ openpyxl
 streamlit
 plotly
 scipy
+fpdf2>=2.7.9
