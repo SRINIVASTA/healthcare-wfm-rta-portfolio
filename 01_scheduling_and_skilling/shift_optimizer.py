@@ -23,22 +23,19 @@ def erlang_c_required(vol_30m, aht_sec, sla_target=0.80, target_sec=20):
 def optimize_intraday_shifts(day_df, sla_target=0.80, shrinkage=0.25):
     """
     Uses Mixed-Integer Linear Programming (MILP) to find the optimal number of agents
-    to assign to 4 staggered US EST shift patterns (with staggered 30-min lunches)
+    to assign to 5 staggered US EST shift patterns (with staggered 30-min lunches)
     to cover every 30-minute interval demand at minimum headcount cost.
     """
     intervals = day_df["interval_est"].tolist()
     n_int = len(intervals)
 
-    # Calculate net required in-seat agents per interval using Erlang C
     net_req = []
     for _, row in day_df.iterrows():
         base = erlang_c_required(row["forecast_call_volume"], row["forecast_aht_sec"], sla_target)
-        # Inflate slightly for shrinkage/breaks buffer
         net_req.append(math.ceil(base / (1.0 - (shrinkage * 0.5))))
     net_req = np.array(net_req)
 
-    # Define 5 realistic US EST 8.5-hour shift templates (17 intervals active, 1 interval lunch = 0)
-    # Intervals 0..19 correspond to 08:00..17:30 EST
+    # 20 intervals (08:00 to 17:30 EST): 1 = Active on queue, 0 = Off-shift or 30-min Lunch
     shift_templates = {
         "Shift A (08:00-16:30 | Lunch 11:30)":,
         "Shift B (08:30-17:00 | Lunch 12:00)":,
@@ -48,9 +45,8 @@ def optimize_intraday_shifts(day_df, sla_target=0.80, shrinkage=0.25):
     }
 
     shift_names = list(shift_templates.keys())
-    A = np.array([shift_templates[s][:n_int] for s in shift_names]).T  # Shape: (n_int, 5)
+    A = np.array([shift_templates[s][:n_int] for s in shift_names]).T
 
-    # Minimize total agents hired across the 5 shifts
     c = np.ones(len(shift_names))
     constraints = LinearConstraint(A, lb=net_req, ub=np.inf)
     integrality = np.ones(len(shift_names))
@@ -68,7 +64,6 @@ def optimize_intraday_shifts(day_df, sla_target=0.80, shrinkage=0.25):
         "Optimal_Agents_Assigned": opt_counts
     })
 
-    # Interval-by-interval coverage comparison
     scheduled_supply = A @ opt_counts
     coverage_df = pd.DataFrame({
         "Interval_EST": intervals,
