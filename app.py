@@ -163,19 +163,29 @@ if op_mode == "📅 Offline WFM Planning":
         else:
             st.success("✅ Live Audit via `config_validation_check.py`: 0 duplicate codes | 0 unmapped queues | All SLA targets valid.")
 # ==============================================================================
-# MODE 2: LIVE INTRADAY RTA DESK (DEFAULTS TO TODAY'S LIVE OPERATING DATE)
+# MODE 2: LIVE INTRADAY RTA DESK (TODAY'S LIVE QUEUE: 2026-12-22)
 # ==============================================================================
 else:
-    st.subheader("⚡ Live Intraday RTA Re-Optimizer (Today's Active US EST Queue)")
-    st.caption("Simulate a live call surge or unplanned agent absences on today's queue and watch the RTA solver allocate cross-trained Claims agents and Overtime in real time.")
+    st.subheader(f"⚡ Live Intraday RTA Command Desk — Today ({now_est.strftime('%Y-%m-%d')})")
 
     all_dates = sorted(df_int["date"].unique())
-    selected_date = st.selectbox(
-        "Active Live Operating Date (Defaults to Today)",
+    col_d1, col_d2 = st.columns([1, 2])
+    selected_date = col_d1.selectbox(
+        "Active Live Operating Date",
         all_dates,
         index=len(all_dates) - 1
     )
-    day_data = df_int[df_int["date"] == selected_date]
+    live_cutoff_interval = col_d2.select_slider(
+        "🕒 Live Queue Progress Marker (Current US EST Interval)",
+        options=df_int["interval_est"].unique().tolist(),
+        value="13:30",
+        help="Intervals up to this time represent live actuals; future intervals show intraday re-forecast."
+    )
+
+    day_data = df_int[df_int["date"] == selected_date].copy()
+    day_data["Feed_Status"] = day_data["interval_est"].apply(
+        lambda t: "🟢 LIVE ACTUAL" if t <= live_cutoff_interval else "⚪ UPCOMING FORECAST"
+    )
 
     s1, s2, s3 = st.columns(3)
     live_spike_pct = s1.slider("🚨 Inject Live Call Surge (%)", -10, 50, 15, step=5)
@@ -189,32 +199,55 @@ else:
         cross_trained_pool=bo_pool_avail,
         sla_target=global_sla_goal / 100.0
     )
+    live_opt_df.insert(1, "Feed_Status", day_data["Feed_Status"].values)
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Live Simulated Calls", int(live_opt_df["Live_Call_Vol"].sum()), f"{live_spike_pct:+d}% Shock")
+    k1.metric(f"Live Calls ({selected_date})", int(live_opt_df["Live_Call_Vol"].sum()), f"{live_spike_pct:+d}% Shock")
     k2.metric("Peak Interval Deficit", f"{(live_opt_df['ErlangC_Required'] - live_opt_df['Available_Voice_Staff']).max()} Agents")
     k3.metric("Max Claims Reskilled", f"{live_opt_df['Reskill_Claims_to_Voice'].max()} / {bo_pool_avail} Pool")
     k4.metric("Peak Overtime Triggered", f"{live_opt_df['Voluntary_OT_Triggered'].max()} Agents")
 
     fig_live = go.Figure()
-    fig_live.add_trace(go.Bar(x=live_opt_df["Interval_EST"], y=live_opt_df["Available_Voice_Staff"], name="Base Voice Staff", marker_color="#E74C3C"))
-    fig_live.add_trace(go.Bar(x=live_opt_df["Interval_EST"], y=live_opt_df["Reskill_Claims_to_Voice"], name="Reskilled Claims Agents", marker_color="#F1C40F"))
-    fig_live.add_trace(go.Bar(x=live_opt_df["Interval_EST"], y=live_opt_df["Voluntary_OT_Triggered"], name="Voluntary OT Agents", marker_color="#3498DB"))
+    fig_live.add_trace(go.Bar(
+        x=live_opt_df["Interval_EST"],
+        y=live_opt_df["Available_Voice_Staff"],
+        name="Base Voice Staff",
+        marker_color="#E74C3C"
+    ))
+    fig_live.add_trace(go.Bar(
+        x=live_opt_df["Interval_EST"],
+        y=live_opt_df["Reskill_Claims_to_Voice"],
+        name="Reskilled Claims Agents",
+        marker_color="#F1C40F"
+    ))
+    fig_live.add_trace(go.Bar(
+        x=live_opt_df["Interval_EST"],
+        y=live_opt_df["Voluntary_OT_Triggered"],
+        name="Voluntary OT Agents",
+        marker_color="#3498DB"
+    ))
     fig_live.add_trace(go.Scatter(
         x=live_opt_df["Interval_EST"],
         y=live_opt_df["ErlangC_Required"],
         name="Erlang C Required Target",
         line=dict(color="#2ECC71", width=3)
     ))
+    fig_live.add_vline(
+        x=live_cutoff_interval,
+        line_dash="dash",
+        line_color="#111111",
+        annotation_text=f"LIVE NOW ({live_cutoff_interval} EST)",
+        annotation_position="top right"
+    )
     fig_live.update_layout(
         barmode="stack",
-        title=f"Live Intraday Re-Optimization Plan ({selected_date} | {live_spike_pct:+d}% Surge, -{live_absences} Absences)",
+        title=f"Live Intraday Re-Optimization Graph — {selected_date} ({live_spike_pct:+d}% Surge, -{live_absences} Absences)",
         yaxis_title="Agent Headcount",
         hovermode="x unified"
     )
     st.plotly_chart(fig_live, use_container_width=True)
 
-    st.markdown("**📋 Interval-by-Interval Live Optimization Action Plan**")
+    st.markdown(f"**📋 Interval-by-Interval Live Optimization Action Plan ({selected_date})**")
     st.dataframe(live_opt_df, use_container_width=True)
     st.download_button(
         "⬇️ Export Live RTA Action Plan (CSV)",
@@ -229,6 +262,6 @@ else:
         st.markdown("**🚨 Recent RTA Spike Mitigation Log**")
         st.dataframe(df_rta, use_container_width=True)
     with c_right:
-        st.markdown("**⏱️ Live Schedule Adherence Alerts (Today & Past 4 Days)**")
+        st.markdown(f"**⏱️ Live Schedule Adherence Alerts (Including {selected_date})**")
         late_df = rta_mod.filter_adherence_alerts(df_log, late_cutoff, adherence_goal)
         st.dataframe(late_df, use_container_width=True)
