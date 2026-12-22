@@ -28,7 +28,7 @@ st.set_page_config(
 )
 
 @st.cache_data
-def get_datasets(seed):
+def get_datasets(seed, current_date_str):
     return data_mod.build_wfm_datasets(seed=seed, save_to_disk=False)
 
 # ==============================================================================
@@ -59,14 +59,15 @@ with st.sidebar:
     st.divider()
     st.caption("Enterprise WFM Architecture | 100% Synthetic Data")
 
-df_int, df_log, df_skill, df_rta, df_route, df_hours = get_datasets(sim_seed)
+# Real-time dual-timezone clocks (auto-updates on every load/interaction)
+now_est = datetime.now(ZoneInfo("America/New_York"))
+now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
+
+# Passing today's US EST date ensures data automatically rolls forward every new day
+df_int, df_log, df_skill, df_rta, df_route, df_hours = get_datasets(sim_seed, now_est.strftime("%Y-%m-%d"))
 if uploaded_csv is not None:
     df_int = pd.read_csv(uploaded_csv)
     st.sidebar.success("Custom CSV loaded!")
-
-# Live Dual-Timezone Shift Clock (US EST & India IST)
-now_est = datetime.now(ZoneInfo("America/New_York"))
-now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
 
 st.title("🏥 Healthcare WFM & Real-Time Analyst (RTA) Command Center")
 st.info(
@@ -163,23 +164,30 @@ if op_mode == "📅 Offline WFM Planning":
         else:
             st.success("✅ Live Audit via `config_validation_check.py`: 0 duplicate codes | 0 unmapped queues | All SLA targets valid.")
 # ==============================================================================
-# MODE 2: LIVE INTRADAY RTA DESK (TODAY'S LIVE QUEUE: 2026-12-22)
+# MODE 2: LIVE INTRADAY RTA DESK (AUTO-SYNCED TO TODAY & CURRENT US EST TIME)
 # ==============================================================================
 else:
     st.subheader(f"⚡ Live Intraday RTA Command Desk — Today ({now_est.strftime('%Y-%m-%d')})")
 
     all_dates = sorted(df_int["date"].unique())
+    interval_options = df_int["interval_est"].unique().tolist()
+
+    # Automatically snap slider to the real-world US EST 30-min interval
+    current_hhmm = now_est.strftime("%H:%M")
+    elapsed_slots = [t for t in interval_options if t <= current_hhmm]
+    default_live_slot = elapsed_slots[-1] if elapsed_slots else interval_options[0]
+
     col_d1, col_d2 = st.columns([1, 2])
     selected_date = col_d1.selectbox(
-        "Active Live Operating Date",
+        "Active Live Operating Date (Auto-Rolls Daily)",
         all_dates,
         index=len(all_dates) - 1
     )
     live_cutoff_interval = col_d2.select_slider(
-        "🕒 Live Queue Progress Marker (Current US EST Interval)",
-        options=df_int["interval_est"].unique().tolist(),
-        value="13:30",
-        help="Intervals up to this time represent live actuals; future intervals show intraday re-forecast."
+        "🕒 Live Queue Progress Marker (Auto-Synced to US EST Clock)",
+        options=interval_options,
+        value=default_live_slot,
+        help="Automatically snaps to the current US EST 30-minute interval when opened."
     )
 
     day_data = df_int[df_int["date"] == selected_date].copy()
