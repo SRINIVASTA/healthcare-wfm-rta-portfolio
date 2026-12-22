@@ -40,7 +40,7 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
         })
     df_skilling = pd.DataFrame(agents)
 
-    # 2. Anchor dynamically to US EST date (24/7 365-day operation including weekends)
+    # 2. Rolling 59-Day Window: 27 Past Days + Today + 31 Days (1 Month) Advance Forecast
     today_dt = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
     start_date = today_dt - timedelta(days=27)
 
@@ -48,22 +48,22 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
     shrinkage_day_str = (today_dt - timedelta(days=2)).strftime("%Y-%m-%d")
     monday_surge_str = (today_dt - timedelta(days=4)).strftime("%Y-%m-%d")
 
-    # 48 half-hour interval weights (00:00 to 23:30 EST) summing to 1.00
     intraday_weights = [
-        0.004, 0.003, 0.003, 0.003, 0.003, 0.004, 0.005, 0.006,  # 00:00 - 03:30 (Overnight)
-        0.007, 0.008, 0.010, 0.014, 0.020, 0.028, 0.036, 0.042,  # 04:00 - 07:30 (Early Morning Ramp)
-        0.046, 0.050, 0.052, 0.050, 0.046, 0.042, 0.038, 0.036,  # 08:00 - 11:30 (US Morning Peak)
-        0.038, 0.042, 0.046, 0.048, 0.046, 0.042, 0.036, 0.030,  # 12:00 - 15:30 (Afternoon Peak)
-        0.026, 0.022, 0.018, 0.015, 0.012, 0.010, 0.009, 0.008,  # 16:00 - 19:30 (Evening Wind-down)
-        0.007, 0.006, 0.006, 0.005, 0.005, 0.004, 0.004, 0.004   # 20:00 - 23:30 (Late Night)
+        0.004, 0.003, 0.003, 0.003, 0.003, 0.004, 0.005, 0.006,
+        0.007, 0.008, 0.010, 0.014, 0.020, 0.028, 0.036, 0.042,
+        0.046, 0.050, 0.052, 0.050, 0.046, 0.042, 0.038, 0.036,
+        0.038, 0.042, 0.046, 0.048, 0.046, 0.042, 0.036, 0.030,
+        0.026, 0.022, 0.018, 0.015, 0.012, 0.010, 0.009, 0.008,
+        0.007, 0.006, 0.006, 0.005, 0.005, 0.004, 0.004, 0.004
     ]
 
     intervals = []
-    for day_offset in range(28):
+    # 27 past days + 1 today + 31 future days = 59 total rolling days
+    for day_offset in range(59):
         current_day = start_date + timedelta(days=day_offset)
         day_str = current_day.strftime("%Y-%m-%d")
+        is_future = current_day > today_dt
 
-        # Day-of-week volume profile (Monday surge, Friday lighter, Weekend 45% volume)
         if current_day.weekday() == 0:
             day_multiplier = 1.20
         elif current_day.weekday() == 4:
@@ -79,24 +79,31 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
             interval_time = (datetime.combine(current_day, datetime.min.time()) + timedelta(minutes=30 * idx)).strftime("%H:%M")
             base_calls = 3600 * day_multiplier * weight
             forecast_calls = max(2, int(round(base_calls)))
-            actual_calls = max(2, int(round(forecast_calls * event_multiplier * np.random.normal(1.0, 0.06))))
-
             forecast_claims = max(1, int(round(forecast_calls * 0.45)))
-            actual_claims = max(1, int(round(forecast_claims * np.random.normal(1.0, 0.05))))
-
             forecast_aht_sec = 410
-            actual_aht_sec = int(round(forecast_aht_sec * (1.08 if event_multiplier > 1 else np.random.normal(1.0, 0.04))))
-
             scheduled_agents = max(3, int(np.ceil((forecast_calls * forecast_aht_sec) / 1800 / 0.82)))
-            shrinkage_shock = -3 if day_str == shrinkage_day_str else 0
-            staffed_agents = max(2, scheduled_agents + int(np.random.choice([-1, 0, 0, 1])) + shrinkage_shock)
 
-            ratio = staffed_agents / max(1, scheduled_agents)
-            service_level = min(99.5, max(52.0, round(82.0 * ratio * (1 / event_multiplier) + np.random.normal(0, 2.5), 1)))
+            if is_future:
+                # Future advance dates have Forecast & Planned Schedule only (no actuals yet)
+                actual_calls = 0
+                actual_claims = 0
+                actual_aht_sec = forecast_aht_sec
+                staffed_agents = scheduled_agents
+                service_level = 0.0
+            else:
+                # Past & Today dates include Actuals
+                actual_calls = max(2, int(round(forecast_calls * event_multiplier * np.random.normal(1.0, 0.06))))
+                actual_claims = max(1, int(round(forecast_claims * np.random.normal(1.0, 0.05))))
+                actual_aht_sec = int(round(forecast_aht_sec * (1.08 if event_multiplier > 1 else np.random.normal(1.0, 0.04))))
+                shrinkage_shock = -3 if day_str == shrinkage_day_str else 0
+                staffed_agents = max(2, scheduled_agents + int(np.random.choice([-1, 0, 0, 1])) + shrinkage_shock)
+                ratio = staffed_agents / max(1, scheduled_agents)
+                service_level = min(99.5, max(52.0, round(82.0 * ratio * (1 / event_multiplier) + np.random.normal(0, 2.5), 1)))
 
             intervals.append({
                 "date": day_str,
                 "day_of_week": current_day.strftime("%A"),
+                "record_type": "Advance_Forecast" if is_future else ("Live_Today" if current_day == today_dt else "Historical_Actual"),
                 "interval_est": interval_time,
                 "queue_name": "Medicaid_Member_Services_24x7",
                 "forecast_call_volume": forecast_calls,
