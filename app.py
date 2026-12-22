@@ -232,13 +232,21 @@ else:
         name="Erlang C Required Target",
         line=dict(color="#2ECC71", width=3)
     ))
-    fig_live.add_vline(
-        x=live_cutoff_interval,
-        line_dash="dash",
-        line_color="#111111",
-        annotation_text=f"LIVE NOW ({live_cutoff_interval} EST)",
-        annotation_position="top right"
+
+    cutoff_idx = live_opt_df["Interval_EST"].tolist().index(live_cutoff_interval)
+    fig_live.add_shape(
+        type="line",
+        x0=cutoff_idx, x1=cutoff_idx,
+        y0=0, y1=1, yref="paper",
+        line=dict(color="#111111", width=2, dash="dash")
     )
+    fig_live.add_annotation(
+        x=cutoff_idx, y=1.05, yref="paper",
+        text=f"LIVE NOW ({live_cutoff_interval} EST)",
+        showarrow=False,
+        font=dict(color="#111111", size=12)
+    )
+
     fig_live.update_layout(
         barmode="stack",
         title=f"Live Intraday Re-Optimization Graph — {selected_date} ({live_spike_pct:+d}% Surge, -{live_absences} Absences)",
@@ -265,18 +273,3 @@ else:
         st.markdown(f"**⏱️ Live Schedule Adherence Alerts (Including {selected_date})**")
         late_df = rta_mod.filter_adherence_alerts(df_log, late_cutoff, adherence_goal)
         st.dataframe(late_df, use_container_width=True)
-
-    cutoff_idx = live_opt_df["Interval_EST"].tolist().index(live_cutoff_interval)
-    fig_live.add_shape(
-        type="line",
-        x0=cutoff_idx, x1=cutoff_idx,
-        y0=0, y1=1, yref="paper",
-        line=dict(color="#111111", width=2, dash="dash")
-    )
-    fig_live.add_annotation(
-        x=cutoff_idx, y=1.05, yref="paper",
-        text=f"LIVE NOW ({live_cutoff_interval} EST)",
-        showarrow=False,
-        font=dict(color="#111111", size=12)
-    )
-
