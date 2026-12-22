@@ -207,10 +207,11 @@ else:
 
         with st.expander("📄 Shift Handover Report (Select Date & Shift 1 / 2 / 3 for PDF & Email)", expanded=False):
             sc1, sc2 = st.columns(2)
+            all_rep_dates = sorted(df_int["date"].unique())
             report_date = sc1.selectbox(
                 "📅 Select Report Date",
-                sorted(df_int["date"].unique()),
-                index=sorted(df_int["date"].unique()).index(selected_date)
+                all_rep_dates,
+                index=all_rep_dates.index(selected_date) if selected_date in all_rep_dates else 0
             )
             shift_choice = sc2.selectbox(
                 "🕒 Select Shift for Report",
@@ -222,30 +223,47 @@ else:
                 ]
             )
 
-            # Build report data for the chosen date & shift
             rep_day_data = df_int[df_int["date"] == report_date].copy()
+            if "record_type" in rep_day_data.columns and (rep_day_data["record_type"] == "Advance_Forecast").all():
+                rep_day_data["actual_call_volume"] = rep_day_data["forecast_call_volume"]
+
             if is_us_holiday:
                 rep_day_data[["forecast_call_volume", "actual_call_volume"]] = (
                     (rep_day_data[["forecast_call_volume", "actual_call_volume"]] * 0.30).round().astype(int).clip(lower=1)
                 )
+
             rep_live_df = rta_mod.optimize_live_rta_response(
                 rep_day_data, spike_pct, absences - (3 if defer_coaching else 0), bo_pool, global_sla_goal / 100.0
             )
             rep_roster = rta_mod.get_live_3shift_roster(df_skill, report_date, est_hour, is_us_holiday, is_india_holiday)
             filt_roster, filt_live = rta_mod.filter_report_by_shift(rep_roster, rep_live_df, shift_choice)
+            team_df = rta_mod.summarize_shift_by_team(filt_roster)
 
             shift_tag = shift_choice.split(":")[0].replace(" ", "_") if not shift_choice.startswith("All") else "24Hr_All_Shifts"
             shift_calls = int(filt_live["Live_Call_Vol"].sum())
             shift_ot = filt_live["Voluntary_OT_Triggered"].sum() * 0.5
             shift_working = len(filt_roster[~filt_roster["Shift_Status"].str.contains("Off|Holiday")])
+            shift_off = len(filt_roster[filt_roster["Shift_Status"].str.contains("Off|Holiday")])
+            net_working = max(0, shift_working - absences)
+            queue_name = rep_day_data["queue_name"].iloc[0] if "queue_name" in rep_day_data.columns else "Medicaid_Member_Services_24x7"
+
+            team_lines = " | ".join(
+                f"{r['team']}: {r['Working_Active']} Working ({r['Weekly_Off_Holiday']} Off)"
+                for _, r in team_df.iterrows()
+            ) if not team_df.empty else "All Teams"
 
             handover_text = (
                 f"24/7 WFM & RTA SHIFT HANDOVER ({report_date} | {shift_choice})\n"
-                f"Scheduled Active Staff in Scope: {shift_working} Agents | Unplanned Absences: {absences}\n"
-                f"Shift Call Volume: {shift_calls:,} calls | Surge Setting: {spike_pct:+d}% | Live SLA: {live_sla}%\n"
-                f"Shift OT Required: {shift_ot:.1f} hrs (${shift_ot * 36:,.0f} Est. Cost)"
+                f"Queue Handled: {queue_name} | Total Shift Calls: {shift_calls:,} calls (Surge: {spike_pct:+d}%)\n"
+                f"Shift Headcount: {shift_working} Scheduled ({net_working} Net Working after {absences} Absences) | {shift_off} Weekly Off/Holiday\n"
+                f"Team Breakdown: {team_lines}\n"
+                f"Live SLA: {live_sla}% | Shift OT Required: {shift_ot:.1f} hrs (${shift_ot * 36:,.0f} Est. Cost)"
             )
             st.code(handover_text, language="text")
+
+            if not team_df.empty:
+                st.markdown("**👥 Team-by-Team Headcount Breakdown (Selected Shift & Date)**")
+                st.dataframe(team_df, use_container_width=True, hide_index=True)
 
             recipient_input = st.text_input(
                 "📧 Stakeholder Recipient Email(s) (comma-separated, leave blank for st.secrets default)",
@@ -259,7 +277,9 @@ else:
                 "text/plain"
             )
             if pdf_mod:
-                pdf_bytes = pdf_mod.generate_letterhead_pdf(f"{report_date} ({shift_choice.split(' (')[0]})", handover_text, filt_roster, filt_live)
+                pdf_bytes = pdf_mod.generate_letterhead_pdf(
+                    f"{report_date} ({shift_choice.split(' (')[0]})", handover_text, filt_roster, filt_live
+                )
                 b2.download_button(
                     "📥 Download Letterhead PDF",
                     pdf_bytes,
@@ -267,7 +287,9 @@ else:
                     "application/pdf"
                 )
             if email_mod and b3.button("📧 Email PDF Report"):
-                pdf_bytes = pdf_mod.generate_letterhead_pdf(f"{report_date} ({shift_choice.split(' (')[0]})", handover_text, filt_roster, filt_live)
+                pdf_bytes = pdf_mod.generate_letterhead_pdf(
+                    f"{report_date} ({shift_choice.split(' (')[0]})", handover_text, filt_roster, filt_live
+                )
                 ok, status_msg = email_mod.send_handover_email(
                     f"{report_date} - {shift_choice.split(' (')[0]}",
                     handover_text,
