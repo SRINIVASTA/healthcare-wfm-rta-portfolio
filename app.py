@@ -124,7 +124,7 @@ with st.sidebar:
             f"SLA Goal: {global_sla_goal}% | Shift OT Required: {shift_ot:.1f} hrs (${shift_ot * 36:,.0f} Est. Cost)"
         )
 
-                st.caption(f"**Calls:** {shift_calls:,} • **Net Staff:** {net_working} • **OT:** {shift_ot:.1f} hrs")
+        st.caption(f"**Calls:** {shift_calls:,} • **Net Staff:** {net_working} • **OT:** {shift_ot:.1f} hrs")
 
         recipient_input = st.text_input(
             "📧 Recipient Email(s)",
