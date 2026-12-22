@@ -172,7 +172,18 @@ def generate_letterhead_pdf(
         if c in live_df.columns
     ]
     i_widths = [55, 50, 60, 55, 60, 55, 205][:len(i_cols)]
-    story.append(_build_styled_table(live_df[i_cols], i_widths))
+    clean_live_tbl = live_df[i_cols].rename(
+        columns={
+            "Interval_EST": "Time EST",
+            "Live_Call_Vol": "Calls",
+            "Available_Voice_Staff": "Voice Staff",
+            "ErlangC_Required": "Required",
+            "Reskill_Claims_to_Voice": "Reskilled",
+            "Voluntary_OT_Triggered": "OT Staff",
+            "Live_RTA_Action": "Live RTA Action",
+        }
+    )
+    story.append(_build_styled_table(clean_live_tbl, i_widths))
 
     def _on_page(canvas, doc_obj):
         draw_letterhead_footer(canvas, doc_obj, cfg=cfg, watermark_text=watermark_txt)
