@@ -128,3 +128,26 @@ def get_live_3shift_roster(
     roster["US_EST_Window"] = est_windows
     roster["India_IST_Window"] = ist_windows
     return roster
+
+def summarize_calls_by_shift(live_df: pd.DataFrame, day_data: pd.DataFrame) -> pd.DataFrame:
+    """Aggregates forecast calls, live actual calls, peak agents required, and OT hours across the 3 shifts."""
+    df = live_df.copy()
+    df["Forecast_Calls"] = day_data["forecast_call_volume"].values
+
+    def map_shift(hhmm):
+        hr = int(hhmm.split(":")[0]) + (int(hhmm.split(":")[1]) / 60.0)
+        if 6.0 <= hr < 14.5:
+            return "Shift 1: Morning (06:00-14:30 EST | 16:30-01:00 IST)"
+        elif 14.5 <= hr < 22.0:
+            return "Shift 2: Afternoon (14:30-22:00 EST | 01:00-08:30 IST)"
+        else:
+            return "Shift 3: Night (22:00-06:00 EST | 08:30-16:30 IST)"
+
+    df["Shift"] = df["Interval_EST"].apply(map_shift)
+    summary = df.groupby("Shift", as_index=False).agg(
+        Forecast_Calls=("Forecast_Calls", "sum"),
+        Live_Actual_Calls=("Live_Call_Vol", "sum"),
+        Peak_Agents_Required=("ErlangC_Required", "max"),
+        OT_Hours=("Voluntary_OT_Triggered", lambda x: round(x.sum() * 0.5, 1))
+    )
+    return summary
