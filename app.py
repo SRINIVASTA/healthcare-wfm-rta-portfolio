@@ -1,6 +1,8 @@
 import sys
 import math
 import importlib.util
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -36,8 +38,8 @@ with st.sidebar:
     st.header("🏥 WFM Control Desk")
     op_mode = st.radio(
         "Select Operational Mode",
-        ["📅 Offline WFM Planning", "🔴 Live Intraday RTA Desk"],
-        help="Switch between Pre-Shift Roster Optimization (Offline) and Real-Time Queue Mitigation (Live)"
+        ["🔴 Live Intraday RTA Desk", "📅 Offline WFM Planning"],
+        help="Switch between Real-Time Queue Mitigation (Live Today) and Pre-Shift Roster Optimization (Offline)"
     )
     st.divider()
 
@@ -62,8 +64,16 @@ if uploaded_csv is not None:
     df_int = pd.read_csv(uploaded_csv)
     st.sidebar.success("Custom CSV loaded!")
 
+# Live Dual-Timezone Shift Clock (US EST & India IST)
+now_est = datetime.now(ZoneInfo("America/New_York"))
+now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
+
 st.title("🏥 Healthcare WFM & Real-Time Analyst (RTA) Command Center")
-st.caption(f"Active Mode: **{op_mode}** | US Medicaid Contact Center Operations (US EST)")
+st.info(
+    f"🕒 **Live Shift Clock:** US Operations (EST): **{now_est.strftime('%a, %b %d, %Y | %I:%M %p EST')}**  "
+    f"•  India WFM Desk (IST): **{now_ist.strftime('%I:%M %p IST')}**  "
+    f"•  Active Mode: **{op_mode}**"
+)
 
 # ==============================================================================
 # MODE 1: OFFLINE WFM PLANNING (PRE-SHIFT ROSTER, VARIANCE & CONFIGS)
@@ -96,7 +106,8 @@ if op_mode == "📅 Offline WFM Planning":
         st.subheader("1B. Pre-Shift MILP Roster & Staggered Lunch Optimizer")
         st.caption("Solves for minimum headcount across 5 US EST shifts with staggered 30-min lunches to cover every interval.")
 
-        opt_day = st.selectbox("Select Date to Build Shift Roster", sorted(df_int["date"].unique()))
+        all_dates_off = sorted(df_int["date"].unique())
+        opt_day = st.selectbox("Select Date to Build Shift Roster", all_dates_off, index=len(all_dates_off) - 1)
         roster_plan, cov_df = opt_mod.optimize_intraday_shifts(
             df_int[df_int["date"] == opt_day],
             sla_target=global_sla_goal / 100.0,
@@ -151,15 +162,19 @@ if op_mode == "📅 Offline WFM Planning":
             st.error(f"❌ Config Audit Failed: {errors}")
         else:
             st.success("✅ Live Audit via `config_validation_check.py`: 0 duplicate codes | 0 unmapped queues | All SLA targets valid.")
-
 # ==============================================================================
-# MODE 2: LIVE INTRADAY RTA DESK (REAL-TIME RE-OPTIMIZER & ADHERENCE)
+# MODE 2: LIVE INTRADAY RTA DESK (DEFAULTS TO TODAY'S LIVE OPERATING DATE)
 # ==============================================================================
 else:
-    st.subheader("⚡ Live Intraday RTA Re-Optimizer (Real-Time Disruption Simulator)")
-    st.caption("Simulate a live call volume spike or unplanned agent absences and watch the RTA solver allocate cross-trained Claims agents and Overtime in real time.")
+    st.subheader("⚡ Live Intraday RTA Re-Optimizer (Today's Active US EST Queue)")
+    st.caption("Simulate a live call surge or unplanned agent absences on today's queue and watch the RTA solver allocate cross-trained Claims agents and Overtime in real time.")
 
-    selected_date = st.selectbox("Select Live Operating Date", sorted(df_int["date"].unique()))
+    all_dates = sorted(df_int["date"].unique())
+    selected_date = st.selectbox(
+        "Active Live Operating Date (Defaults to Today)",
+        all_dates,
+        index=len(all_dates) - 1
+    )
     day_data = df_int[df_int["date"] == selected_date]
 
     s1, s2, s3 = st.columns(3)
@@ -211,9 +226,9 @@ else:
     st.divider()
     c_left, c_right = st.columns(2)
     with c_left:
-        st.markdown("**🚨 Historical RTA Spike Mitigation Log**")
+        st.markdown("**🚨 Recent RTA Spike Mitigation Log**")
         st.dataframe(df_rta, use_container_width=True)
     with c_right:
-        st.markdown("**⏱️ Live Schedule Adherence Alerts**")
+        st.markdown("**⏱️ Live Schedule Adherence Alerts (Today & Past 4 Days)**")
         late_df = rta_mod.filter_adherence_alerts(df_log, late_cutoff, adherence_goal)
         st.dataframe(late_df, use_container_width=True)
