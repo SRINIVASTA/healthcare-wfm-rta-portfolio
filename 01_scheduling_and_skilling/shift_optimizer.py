@@ -20,6 +20,13 @@ def erlang_c_required(vol_30m, aht_sec, sla_target=0.80, target_sec=20):
         agents += 1
     return agents
 
+def build_shift_vector(n_intervals, start_idx, end_idx, lunch_idx):
+    vec = np.zeros(n_intervals, dtype=int)
+    vec[start_idx:end_idx] = 1
+    if 0 <= lunch_idx < n_intervals:
+        vec[lunch_idx] = 0
+    return vec
+
 def optimize_intraday_shifts(day_df, sla_target=0.80, shrinkage=0.25):
     """
     Uses Mixed-Integer Linear Programming (MILP) to find the optimal number of agents
@@ -35,17 +42,17 @@ def optimize_intraday_shifts(day_df, sla_target=0.80, shrinkage=0.25):
         net_req.append(math.ceil(base / (1.0 - (shrinkage * 0.5))))
     net_req = np.array(net_req)
 
-    # 20 intervals (08:00 to 17:30 EST): 1 = Active on queue, 0 = Off-shift or 30-min Lunch
-    shift_templates = {
-        "Shift A (08:00-16:30 | Lunch 11:30)":,
-        "Shift B (08:30-17:00 | Lunch 12:00)":,
-        "Shift C (09:00-17:30 | Lunch 12:30)":,
-        "Shift D (09:30-18:00 | Lunch 13:00)":,
-        "Shift E (10:00-18:00 | Lunch 13:30)":,
-    }
+    # 5 realistic US EST shifts across 20 half-hour intervals (08:00 to 17:30 EST)
+    shift_specs = (
+        ("Shift A (08:00-16:30 | Lunch 11:30)", 0, 17, 7),
+        ("Shift B (08:30-17:00 | Lunch 12:00)", 1, 18, 8),
+        ("Shift C (09:00-17:30 | Lunch 12:30)", 2, 19, 9),
+        ("Shift D (09:30-18:00 | Lunch 13:00)", 3, 20, 10),
+        ("Shift E (10:00-18:00 | Lunch 13:30)", 4, 20, 11),
+    )
 
-    shift_names = list(shift_templates.keys())
-    A = np.array([shift_templates[s][:n_int] for s in shift_names]).T
+    shift_names = tuple(s[0] for s in shift_specs)
+    A = np.column_stack(tuple(build_shift_vector(n_int, s[1], s[2], s[3]) for s in shift_specs))
 
     c = np.ones(len(shift_names))
     constraints = LinearConstraint(A, lb=net_req, ub=np.inf)
@@ -57,7 +64,7 @@ def optimize_intraday_shifts(day_df, sla_target=0.80, shrinkage=0.25):
     if res.success:
         opt_counts = np.round(res.x).astype(int)
     else:
-        opt_counts = np.array([15, 15, 20, 15, 10])
+        opt_counts = np.full(len(shift_names), 15, dtype=int)
 
     roster_plan = pd.DataFrame({
         "Shift_Pattern_EST": shift_names,
