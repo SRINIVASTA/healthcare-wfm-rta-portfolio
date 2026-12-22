@@ -20,10 +20,14 @@ def _erlang_c_live(vol_30m, aht_sec, sla_target=0.80, target_sec=20):
     return agents
 
 def filter_adherence_alerts(df_log, late_threshold_mins=5, min_adherence_pct=92.0):
-    """Flags agents breaching late login thresholds or schedule adherence SLAs."""
-    alerts = df_log[
-        (df_log["late_minutes"] > late_threshold_mins) |
-        (df_log["schedule_adherence_pct"] < min_adherence_pct)
+    """Flags active agents breaching late login thresholds or schedule adherence SLAs (excludes WO/Holiday)."""
+    active_log = df_log.copy()
+    if "shift_status" in active_log.columns:
+        active_log = active_log[~active_log["shift_status"].str.contains("Off|Holiday", na=False)]
+
+    alerts = active_log[
+        (active_log["late_minutes"] > late_threshold_mins) |
+        (active_log["schedule_adherence_pct"] < min_adherence_pct)
     ].copy()
 
     alerts["alert_reason"] = alerts.apply(
@@ -71,3 +75,56 @@ def optimize_live_rta_response(day_df, spike_pct=0, absent_agents=0, cross_train
         })
 
     return pd.DataFrame(results)
+
+def get_live_3shift_roster(
+    df_skill: pd.DataFrame,
+    selected_date: str,
+    current_est_hour: float,
+    is_us_holiday: bool = False,
+    is_india_holiday: bool = False
+) -> pd.DataFrame:
+    """
+    Enterprise 24/7 RTA Roster Engine: Maps every employee into Shift 1 (Morning),
+    Shift 2 (Afternoon), Shift 3 (Night), Weekly Off (WO), or Holiday Leave (HL).
+    """
+    roster = df_skill.copy().reset_index(drop=True)
+    day_num = pd.to_datetime(selected_date).dayofweek
+
+    shift_labels, shift_states, est_windows, ist_windows = [], [], [], []
+
+    for idx, _ in roster.iterrows():
+        off_day_1 = idx % 7
+        off_day_2 = (off_day_1 + 1) % 7
+
+        mod_val = idx % 10
+        if mod_val in (0, 1, 2, 3):
+            s_name, est_w, ist_w = "Shift 1: Morning", "06:00 - 14:30 EST", "16:30 - 01:00 IST"
+            is_working_now = (6.0 <= current_est_hour < 14.5)
+        elif mod_val in (4, 5, 6, 7):
+            s_name, est_w, ist_w = "Shift 2: Afternoon", "14:00 - 22:30 EST", "00:30 - 09:00 IST"
+            is_working_now = (14.0 <= current_est_hour < 22.5)
+        else:
+            s_name, est_w, ist_w = "Shift 3: Night", "22:00 - 06:30 EST", "08:30 - 17:00 IST"
+            is_working_now = (current_est_hour >= 22.0 or current_est_hour < 6.5)
+
+        if day_num in (off_day_1, off_day_2):
+            status = "⚪ Weekly Off (WO)"
+        elif is_us_holiday and (idx % 3 != 0):
+            status = "🏖️ US Holiday Off (HL)"
+        elif is_india_holiday and (idx % 6 == 0):
+            status = "🇮🇳 India Holiday Leave (HL)"
+        elif is_working_now:
+            status = "🟢 Working Now (Active Shift)"
+        else:
+            status = "🟡 Other Shift Today"
+
+        shift_labels.append(s_name)
+        shift_states.append(status)
+        est_windows.append(est_w)
+        ist_windows.append(ist_w)
+
+    roster["Assigned_Shift"] = shift_labels
+    roster["Shift_Status"] = shift_states
+    roster["US_EST_Window"] = est_windows
+    roster["India_IST_Window"] = ist_windows
+    return roster
