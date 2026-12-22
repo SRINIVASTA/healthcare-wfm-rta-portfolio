@@ -50,9 +50,14 @@ flowchart TD
 
     subgraph Live_RTA_Mode["Mode 2: Live Intraday RTA Desk (10s Auto-Ticking)"]
         C e8@-->|"Real-Time US EST / IST Clocks"| H["adherence_alerts_automation.py<br>Live Spike & 3-Shift Roster Engine"]
-        H e9@-->|"Cost-Control Toggle"| I["Defer Coaching & Huddles<br>+3 In-Seat FTEs at $0 Cost"]
+        H e9@-->|"Cost-Control Toggle"| I["Defer Coaching & Huddles<br>+3 In-Seat FTEs at \$0 Cost"]
         I e10@-->|"Priority 1: Back-Office Pool"| J["Reskill Claims -> Voice<br>Then Trigger Voluntary OT"]
-        J e11@-->|"Sidebar Report Generator"| K["scripts/build_pdf_report.py + send_email_report.py<br>Letterhead PDF & Gmail SMTP"]
+    end
+
+    subgraph Reporting_Pipeline["Sidebar Handover & Delivery Layer (st.secrets Driven)"]
+        J e11@-->|"Select Date & Shift 1 / 2 / 3"| K["scripts/letterhead_config.py<br>ReportLab Header, QR & Footer"]
+        K e12@-->|"Branding & Watermark"| L["scripts/build_pdf_report.py<br>Multi-Page PDF + Summary Totals"]
+        L e13@-->|"PDF Bytes Payload"| M["scripts/send_email_report.py<br>Gmail SMTP Stakeholder Delivery"]
     end
 
     e1@{ animate: true }
@@ -66,6 +71,8 @@ flowchart TD
     e9@{ animate: true }
     e10@{ animate: true }
     e11@{ animate: true }
+    e12@{ animate: true }
+    e13@{ animate: true }
 ```
 
 ---
