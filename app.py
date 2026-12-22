@@ -314,7 +314,7 @@ else:
 
         # 3. BOTTOM: 3-SHIFT ROSTER BREAKDOWN & HISTORICAL LOGS
         st.divider()
-        st.subheader("👥 24/7 3-Shift Roster & Per-Shift Call Summary")
+        st.subheader("👥 24/7 3-Shift Roster, Team & Per-Shift Call Summary")
         est_hour = int(live_slot.split(":")[0]) + (int(live_slot.split(":")[1]) / 60.0)
         roster_3s = rta_mod.get_live_3shift_roster(df_skill, selected_date, est_hour, is_us_holiday, is_india_holiday)
         act_df = roster_3s[roster_3s["Shift_Status"].str.contains("Working Now")]
@@ -327,7 +327,13 @@ else:
         r3.metric("⚪ Weekly Off / Holiday", f"{len(off_df)} Agents")
         r4.metric("🏢 Total 3-Shift Pool", f"{len(roster_3s)} Employees")
 
-        st.dataframe(rta_mod.summarize_calls_by_shift(live_df, day_data), use_container_width=True, hide_index=True)
+        sum_col1, sum_col2 = st.columns([1.4, 1])
+        with sum_col1:
+            st.markdown("**📞 Call Volume & OT by Shift**")
+            st.dataframe(rta_mod.summarize_calls_by_shift(live_df, day_data), use_container_width=True, hide_index=True)
+        with sum_col2:
+            st.markdown("**🏢 Headcount by Delivery Team**")
+            st.dataframe(rta_mod.summarize_shift_by_team(roster_3s), use_container_width=True, hide_index=True)
 
         with st.expander("📋 View Who Is Working in Each Shift & Who Is Off", expanded=False):
             v_cnt = int((roster_3s["primary_skill"] == "Voice_Member_Eligibility").sum())
