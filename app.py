@@ -300,7 +300,7 @@ else:
 
         st.dataframe(rta_mod.summarize_calls_by_shift(live_df, day_data), use_container_width=True, hide_index=True)
 
-          with st.expander("📋 View Who Is Working in Each Shift & Who Is Off", expanded=False):
+        with st.expander("📋 View Who Is Working in Each Shift & Who Is Off", expanded=False):
             v_cnt = int((roster_3s["primary_skill"] == "Voice_Member_Eligibility").sum())
             c_cnt = len(roster_3s) - v_cnt
             st.caption(
