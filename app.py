@@ -207,11 +207,16 @@ else:
             lambda t: "🟢 LIVE TICKING" if t == live_cutoff_interval else ("✅ COMPLETED" if t < live_cutoff_interval else "⚪ UPCOMING")
         )
 
-        # Inject real-time 10-second market-style call & AHT fluctuations into active & elapsed intervals
+        # Monotonic cumulative call arrivals inside the active 30-minute US EST interval
         rng_live = np.random.default_rng(live_tick)
-        live_mask = day_data["interval_est"] <= live_cutoff_interval
-        jitter = rng_live.integers(-12, 19, size=live_mask.sum())
-        day_data.loc[live_mask, "actual_call_volume"] = (day_data.loc[live_mask, "actual_call_volume"] + jitter).clip(lower=10)
+        sec_into_interval = ((now_est.minute % 30) * 60) + now_est.second
+        progress_ratio = min(1.0, max(0.05, sec_into_interval / 1800.0))
+
+        active_mask = day_data["interval_est"] == live_cutoff_interval
+        full_30m_target = day_data.loc[active_mask, "actual_call_volume"]
+        day_data.loc[active_mask, "actual_call_volume"] = (
+            (full_30m_target * progress_ratio).round().astype(int).clip(lower=1)
+        )
 
         s1, s2, s3, s4 = st.columns([2, 2, 2, 2])
         live_spike_pct = s1.slider("🚨 Inject Live Call Surge (%)", -10, 50, 15, step=5)
@@ -232,7 +237,6 @@ else:
             cross_trained_pool=bo_pool_avail,
             sla_target=global_sla_goal / 100.0
         )
-
         effective_absences = live_absences - (3 if defer_coaching else 0)
         live_opt_df = rta_mod.optimize_live_rta_response(
             day_data,
