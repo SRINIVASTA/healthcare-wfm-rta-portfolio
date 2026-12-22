@@ -7,19 +7,31 @@ from zoneinfo import ZoneInfo
 def build_wfm_datasets(seed=42, save_to_disk=False):
     np.random.seed(seed)
 
-    # 1. Skilling Matrix (30 Agents across Voice Inbound & Back-Office Claims)
+    # 1. Skilling Matrix (60 Agents across 3 24/7 Shifts: Morning, Afternoon, Night)
     agents = []
-    teams = ["Team_Alpha_EST", "Team_Bravo_EST", "Team_Charlie_EST"]
-    for i in range(1, 31):
+    teams = ["Team_Alpha_US", "Team_Bravo_IND", "Team_Charlie_24x7"]
+    shift_defs = [
+        ("Shift 1: Morning", "06:00", "14:30"),
+        ("Shift 2: Afternoon", "14:00", "22:30"),
+        ("Shift 3: Night", "22:00", "06:30"),
+    ]
+
+    for i in range(1, 61):
         agent_id = f"AGT_{100 + i}"
-        primary_skill = "Voice_Member_Eligibility" if i <= 18 else "Claims_BackOffice"
-        secondary_skill = "Claims_BackOffice" if i <= 12 else ("Voice_Provider_Support" if i <= 24 else "None")
+        # 40% Shift 1, 40% Shift 2, 20% Shift 3
+        s_idx = 0 if (i % 10 in (1, 2, 3, 4)) else (1 if (i % 10 in (5, 6, 7, 8)) else 2)
+        shift_name, s_start, s_end = shift_defs[s_idx]
+
+        primary_skill = "Voice_Member_Eligibility" if i % 5 != 0 else "Claims_BackOffice"
+        secondary_skill = "Claims_BackOffice" if i % 3 == 0 else ("Voice_Provider_Support" if i % 2 == 0 else "None")
+
         agents.append({
             "agent_id": agent_id,
             "agent_name": f"Agent_{i:02d}",
             "team": teams[i % 3],
-            "shift_start_est": "08:00" if i % 2 == 0 else "09:30",
-            "shift_end_est": "17:00" if i % 2 == 0 else "18:30",
+            "assigned_shift": shift_name,
+            "shift_start_est": s_start,
+            "shift_end_est": s_end,
             "primary_skill": primary_skill,
             "primary_proficiency": int(np.random.choice([4, 5], p=[0.3, 0.7])),
             "secondary_skill": secondary_skill,
@@ -28,48 +40,56 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
         })
     df_skilling = pd.DataFrame(agents)
 
-    # 2. Anchor dynamically to US EST date so TODAY is always the active live operating day
+    # 2. Anchor dynamically to US EST date (24/7 365-day operation including weekends)
     today_dt = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
-    if today_dt.weekday() == 5:
-        today_dt -= timedelta(days=1)
-    elif today_dt.weekday() == 6:
-        today_dt -= timedelta(days=2)
-
     start_date = today_dt - timedelta(days=27)
+
     spike_day_str = (today_dt - timedelta(days=7)).strftime("%Y-%m-%d")
     shrinkage_day_str = (today_dt - timedelta(days=2)).strftime("%Y-%m-%d")
     monday_surge_str = (today_dt - timedelta(days=4)).strftime("%Y-%m-%d")
 
-    intervals = []
+    # 48 half-hour interval weights (00:00 to 23:30 EST) summing to 1.00
     intraday_weights = [
-        0.03, 0.04, 0.06, 0.07, 0.08, 0.08, 0.07, 0.06, 0.05, 0.04,
-        0.05, 0.06, 0.07, 0.07, 0.06, 0.05, 0.03, 0.02, 0.01, 0.00
+        0.004, 0.003, 0.003, 0.003, 0.003, 0.004, 0.005, 0.006,  # 00:00 - 03:30 (Overnight)
+        0.007, 0.008, 0.010, 0.014, 0.020, 0.028, 0.036, 0.042,  # 04:00 - 07:30 (Early Morning Ramp)
+        0.046, 0.050, 0.052, 0.050, 0.046, 0.042, 0.038, 0.036,  # 08:00 - 11:30 (US Morning Peak)
+        0.038, 0.042, 0.046, 0.048, 0.046, 0.042, 0.036, 0.030,  # 12:00 - 15:30 (Afternoon Peak)
+        0.026, 0.022, 0.018, 0.015, 0.012, 0.010, 0.009, 0.008,  # 16:00 - 19:30 (Evening Wind-down)
+        0.007, 0.006, 0.006, 0.005, 0.005, 0.004, 0.004, 0.004   # 20:00 - 23:30 (Late Night)
     ]
 
+    intervals = []
     for day_offset in range(28):
         current_day = start_date + timedelta(days=day_offset)
-        if current_day.weekday() >= 5:
-            continue
-
         day_str = current_day.strftime("%Y-%m-%d")
-        day_multiplier = 1.20 if current_day.weekday() == 0 else (0.90 if current_day.weekday() == 4 else 1.0)
+
+        # Day-of-week volume profile (Monday surge, Friday lighter, Weekend 45% volume)
+        if current_day.weekday() == 0:
+            day_multiplier = 1.20
+        elif current_day.weekday() == 4:
+            day_multiplier = 0.90
+        elif current_day.weekday() in (5, 6):
+            day_multiplier = 0.45
+        else:
+            day_multiplier = 1.00
+
         event_multiplier = 1.18 if day_str == spike_day_str else 1.0
 
         for idx, weight in enumerate(intraday_weights):
-            interval_time = (datetime.combine(current_day, datetime.min.time()) + timedelta(hours=8, minutes=30 * idx)).strftime("%H:%M")
-            base_calls = 450 * day_multiplier * weight * 10
-            forecast_calls = max(5, int(round(base_calls)))
-            actual_calls = max(4, int(round(forecast_calls * event_multiplier * np.random.normal(1.0, 0.06))))
+            interval_time = (datetime.combine(current_day, datetime.min.time()) + timedelta(minutes=30 * idx)).strftime("%H:%M")
+            base_calls = 3600 * day_multiplier * weight
+            forecast_calls = max(2, int(round(base_calls)))
+            actual_calls = max(2, int(round(forecast_calls * event_multiplier * np.random.normal(1.0, 0.06))))
 
-            forecast_claims = max(3, int(round(forecast_calls * 0.45)))
-            actual_claims = max(2, int(round(forecast_claims * np.random.normal(1.0, 0.05))))
+            forecast_claims = max(1, int(round(forecast_calls * 0.45)))
+            actual_claims = max(1, int(round(forecast_claims * np.random.normal(1.0, 0.05))))
 
             forecast_aht_sec = 410
             actual_aht_sec = int(round(forecast_aht_sec * (1.08 if event_multiplier > 1 else np.random.normal(1.0, 0.04))))
 
-            scheduled_agents = max(4, int(np.ceil((forecast_calls * forecast_aht_sec) / 1800 / 0.82)))
+            scheduled_agents = max(3, int(np.ceil((forecast_calls * forecast_aht_sec) / 1800 / 0.82)))
             shrinkage_shock = -3 if day_str == shrinkage_day_str else 0
-            staffed_agents = max(3, scheduled_agents + int(np.random.choice([-1, 0, 0, 1])) + shrinkage_shock)
+            staffed_agents = max(2, scheduled_agents + int(np.random.choice([-1, 0, 0, 1])) + shrinkage_shock)
 
             ratio = staffed_agents / max(1, scheduled_agents)
             service_level = min(99.5, max(52.0, round(82.0 * ratio * (1 / event_multiplier) + np.random.normal(0, 2.5), 1)))
@@ -78,7 +98,7 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
                 "date": day_str,
                 "day_of_week": current_day.strftime("%A"),
                 "interval_est": interval_time,
-                "queue_name": "Medicaid_Member_Services",
+                "queue_name": "Medicaid_Member_Services_24x7",
                 "forecast_call_volume": forecast_calls,
                 "actual_call_volume": actual_calls,
                 "forecast_claim_volume": forecast_claims,
@@ -91,13 +111,17 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
             })
     df_intervals = pd.DataFrame(intervals)
 
-    # 3. Agent Login Logs (Includes TODAY and past 4 days for Live Adherence Monitoring)
+    # 3. Agent Login Logs (Past 5 days including TODAY across all 3 shifts, excluding Weekly Offs)
     login_logs = []
-    for _, agent in df_skilling.iterrows():
+    for idx, agent in df_skilling.iterrows():
+        off_day_1 = idx % 7
+        off_day_2 = (off_day_1 + 1) % 7
+
         for day_offset in range(23, 28):
             log_dt = start_date + timedelta(days=day_offset)
-            if log_dt.weekday() >= 5:
-                continue
+            if log_dt.weekday() in (off_day_1, off_day_2):
+                continue  # Skip agents on their scheduled 2 weekly off-days
+
             log_date = log_dt.strftime("%Y-%m-%d")
             sched_start = datetime.strptime(f"{log_date} {agent['shift_start_est']}", "%Y-%m-%d %H:%M")
             delay_mins = int(np.random.choice([0, 0, 1, 2, 8, 14], p=[0.4, 0.3, 0.1, 0.1, 0.06, 0.04]))
@@ -107,6 +131,7 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
             login_logs.append({
                 "date": log_date,
                 "agent_id": agent["agent_id"],
+                "assigned_shift": agent["assigned_shift"],
                 "scheduled_start_est": agent["shift_start_est"],
                 "actual_login_est": actual_login.strftime("%H:%M"),
                 "late_minutes": delay_mins,
@@ -116,32 +141,32 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
             })
     df_logins = pd.DataFrame(login_logs)
 
-    # 4. RTA Spike Mitigation Log (Dynamically dated to match recent anomalies)
+    # 4. RTA Spike Mitigation Log
     df_rta = pd.DataFrame([
         {
             "date": spike_day_str,
             "time_est": "10:30",
-            "trigger_event": "Call volume +18% above forecast; SLA dipped to 68.4%",
+            "trigger_event": "Shift 1 volume +18% above forecast; SLA dipped to 68.4%",
             "action_taken": "Reskilled 6 cross-trained Claims agents to Voice_Member_Services for 2 hours",
             "impact_result": "SLA recovered to 81.2% by 11:30 EST"
         },
         {
             "date": monday_surge_str,
-            "time_est": "09:00",
-            "trigger_event": "Monday morning backlog + 2 unplanned absences",
-            "action_taken": "Deferred non-urgent team huddles from 10:00 EST to 15:30 EST",
-            "impact_result": "Preserved 84.5% morning Service Level"
+            "time_est": "15:00",
+            "trigger_event": "Shift 2 Monday afternoon backlog + 2 unplanned absences",
+            "action_taken": "Deferred non-urgent team huddles to 19:30 EST (+3 FTEs)",
+            "impact_result": "Preserved 84.5% afternoon Service Level"
         },
         {
             "date": shrinkage_day_str,
-            "time_est": "13:00",
-            "trigger_event": "Unplanned shrinkage hit 34% (3 late/absent agents)",
-            "action_taken": "Offered 2 hours voluntary OT to early-shift agents; paused back-office audit queue",
-            "impact_result": "Closed day at 79.8% cumulative SLA"
+            "time_est": "23:30",
+            "trigger_event": "Shift 3 overnight shrinkage hit 34% (3 late/absent agents)",
+            "action_taken": "Extended 2 Shift-2 agents on Voluntary OT; paused overnight audit queue",
+            "impact_result": "Closed 24-hr cycle at 80.4% cumulative SLA"
         }
     ])
 
-    # 5. Medicaid Routing Configs
+    # 5. Medicaid Routing Configs (24/7 Operating Hours)
     df_route = pd.DataFrame([
         {"reason_code": "MCD_ELIG_01", "category": "Member Eligibility & Renewal", "target_queue_id": "Q_VOICE_ELIG_EN", "sla_target_sec": 20, "sla_pct_goal": 80, "priority_tier": 1},
         {"reason_code": "MCD_CLM_02", "category": "Provider Claim Status Inquiry", "target_queue_id": "Q_VOICE_PROV_CLM", "sla_target_sec": 30, "sla_pct_goal": 80, "priority_tier": 2},
@@ -151,8 +176,8 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
     ])
 
     df_hours = pd.DataFrame([
-        {"state_program": "State_Medicaid_East", "queue_group": "Voice_Inbound", "open_time_est": "08:00", "close_time_est": "18:00", "days_active": "Mon-Fri", "holiday_override": "Closed_Federal_Holidays"},
-        {"state_program": "State_Medicaid_East", "queue_group": "Claims_BackOffice", "open_time_est": "07:00", "close_time_est": "19:00", "days_active": "Mon-Sat", "holiday_override": "Skeleton_Crew"}
+        {"state_program": "State_Medicaid_East", "queue_group": "Voice_Inbound", "open_time_est": "00:00", "close_time_est": "23:59", "days_active": "Mon-Sun", "holiday_override": "24x7_Skeleton_Crew"},
+        {"state_program": "State_Medicaid_East", "queue_group": "Claims_BackOffice", "open_time_est": "00:00", "close_time_est": "23:59", "days_active": "Mon-Sun", "holiday_override": "24x7_Follow_The_Sun"}
     ])
 
     if save_to_disk:
