@@ -152,8 +152,11 @@ def generate_letterhead_pdf(
 
     # Section 2: 24/7 3-Shift Employee Roster & Status
     story.append(Paragraph("2. 24/7 3-SHIFT EMPLOYEE ROSTER & ACTIVE STATUS", section_style))
-    r_cols = [c for c in ["agent_id", "agent_name", "Assigned_Shift", "Shift_Status", "primary_skill"] if c in roster_3s.columns]
-    r_widths = [65, 80, 125, 145, 125][:len(r_cols)]
+    
+    # 👇 REPLACE THE OLD r_cols AND r_widths WITH THESE TWO LINES:
+    r_cols = [c for c in ["agent_id", "agent_name", "team", "Assigned_Shift", "Shift_Status", "primary_skill"] if c in roster_3s.columns]
+    r_widths = [55, 65, 85, 100, 125, 110][:len(r_cols)]
+    
     story.append(_build_styled_table(roster_3s[r_cols], r_widths))
     story.append(Spacer(1, 8))
 
