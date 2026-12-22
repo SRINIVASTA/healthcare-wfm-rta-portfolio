@@ -2,6 +2,7 @@ import os
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 def build_wfm_datasets(seed=42, save_to_disk=False):
     np.random.seed(seed)
@@ -27,8 +28,8 @@ def build_wfm_datasets(seed=42, save_to_disk=False):
         })
     df_skilling = pd.DataFrame(agents)
 
-    # 2. Anchor dynamically so TODAY is always the active live operating day
-    today_dt = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    # 2. Anchor dynamically to US EST date so TODAY is always the active live operating day
+    today_dt = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
     if today_dt.weekday() == 5:
         today_dt -= timedelta(days=1)
     elif today_dt.weekday() == 6:
